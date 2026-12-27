@@ -3,7 +3,7 @@ import re
 import sqlite3
 
 from mcp_linkedin_client import LinkedInMCPClient
-from state import DB_PATH, load_config, log_run, preflight, trigger_backoff, clear_backoff
+from state import DB_PATH, load_config, log_run, preflight, trigger_backoff, clear_backoff, prevent_sleep
 
 # Checked in this order — more specific phrases (e.g. "product manager")
 # must be checked before generic ones ("manager") they're a substring of,
@@ -341,7 +341,8 @@ async def run_contact_discovery():
 
 
 if __name__ == "__main__":
-    results, err = asyncio.run(run_contact_discovery())
+    with prevent_sleep():
+        results, err = asyncio.run(run_contact_discovery())
     if err:
         print(f"Contact discovery ended with error (backoff triggered): {err}")
     else:

@@ -4,8 +4,8 @@ from datetime import datetime
 
 from naukri_mcp_client import NaukriMCPClient
 from naukri_dedup import naukri_job_key
-from discovery import load_target_profile, job_exists, insert_job
-from state import DB_PATH, log_run, preflight, trigger_backoff, clear_backoff
+from discovery import load_target_profile, job_exists, insert_job, title_matches_target
+from state import DB_PATH, log_run, preflight, trigger_backoff, clear_backoff, prevent_sleep
 
 SOURCE = "naukri"
 POSTED_WITHIN_DAYS = 1
@@ -41,6 +41,8 @@ async def run_discovery_naukri():
                         continue
 
                     for card in result:
+                        if not title_matches_target(card.get("title")):
+                            continue
                         url = card.get("url")
                         if not url:
                             continue
@@ -79,7 +81,8 @@ async def run_discovery_naukri():
 
 
 if __name__ == "__main__":
-    jobs, err = asyncio.run(run_discovery_naukri())
+    with prevent_sleep():
+        jobs, err = asyncio.run(run_discovery_naukri())
     if err:
         print(f"Naukri discovery run ended with error (backoff triggered): {err}")
     else:

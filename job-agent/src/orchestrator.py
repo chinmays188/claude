@@ -23,8 +23,11 @@ from state import (  # noqa: E402
     finish_stage,
     last_run_stage_status,
     most_recent_run_id,
+    prevent_sleep,
 )
 import discovery  # noqa: E402
+import discovery_posts  # noqa: E402
+import discovery_naukri  # noqa: E402
 import scoring  # noqa: E402
 import tailoring  # noqa: E402
 import contacts  # noqa: E402
@@ -39,11 +42,37 @@ def jitter_sleep():
     time.sleep(delay)
 
 
+DISCOVERY_SOURCES = (
+    ("linkedin jobs", discovery.run_discovery),
+    ("linkedin posts", discovery_posts.run_discovery_posts),
+    ("naukri", discovery_naukri.run_discovery_naukri),
+)
+
+
 def run_discovery_stage():
-    new_jobs, err = asyncio.run(discovery.run_discovery())
-    if err:
-        raise RuntimeError(f"discovery errored: {err}")
-    return f"{len(new_jobs)} new jobs"
+    """Discovery now means all 3 sources every run: LinkedIn job search,
+    LinkedIn hiring posts, and Naukri — each already has its own
+    preflight/backoff/ceiling isolation (discovery_posts shares LinkedIn's
+    budget with discovery.py; naukri has its own), so one source's failure
+    (e.g. an expired Naukri session) doesn't block the other two — the
+    stage only fails outright if every source fails."""
+    successes, failures = [], []
+    for name, fn in DISCOVERY_SOURCES:
+        try:
+            new_jobs, err = asyncio.run(fn())
+            if err:
+                failures.append(f"{name}: {err}")
+            else:
+                successes.append(f"{name}: {len(new_jobs)} new")
+        except Exception as e:
+            failures.append(f"{name}: {e}")
+
+    summary = "; ".join(successes) if successes else "no sources succeeded"
+    if failures:
+        summary += " | failed: " + "; ".join(failures)
+    if not successes and failures:
+        raise RuntimeError(summary)
+    return summary
 
 
 def run_scoring_stage():
@@ -139,14 +168,15 @@ def run(resume_run_id=None):
 
     print(f"Run ID: {run_id}")
 
-    for stage_name in stages_to_run:
-        stage_index = STAGES.index(stage_name) + 1
-        try:
-            hand_off_to_stage(run_id, stage_name, stage_index)
-        except Exception:
-            print(f"Run stopped at stage '{stage_name}'. Resume later with: "
-                  f"python3 orchestrator.py --resume {run_id}")
-            sys.exit(1)
+    with prevent_sleep():
+        for stage_name in stages_to_run:
+            stage_index = STAGES.index(stage_name) + 1
+            try:
+                hand_off_to_stage(run_id, stage_name, stage_index)
+            except Exception:
+                print(f"Run stopped at stage '{stage_name}'. Resume later with: "
+                      f"python3 orchestrator.py --resume {run_id}")
+                sys.exit(1)
 
     print("Run complete.")
 

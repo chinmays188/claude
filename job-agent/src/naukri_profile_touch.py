@@ -1,7 +1,7 @@
 import asyncio
 
 from naukri_mcp_client import NaukriMCPClient
-from state import preflight, log_run, trigger_backoff, clear_backoff
+from state import preflight, log_run, trigger_backoff, clear_backoff, prevent_sleep
 
 SOURCE = "naukri"
 
@@ -45,7 +45,8 @@ async def run_profile_touch():
 
 
 if __name__ == "__main__":
-    summary, err = asyncio.run(run_profile_touch())
+    with prevent_sleep():
+        summary, err = asyncio.run(run_profile_touch())
     if err:
         print(f"Profile touch ended with error (backoff triggered): {err}")
     else:

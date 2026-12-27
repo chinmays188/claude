@@ -1,5 +1,7 @@
 import json
 import sqlite3
+import subprocess
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -7,6 +9,22 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config" / "agent_config.json"
 STATE_PATH = ROOT / "data" / "runtime_state.json"
 DB_PATH = ROOT / "data" / "job_agent.db"
+
+
+@contextmanager
+def prevent_sleep():
+    """Wrap any browser-automation run in `caffeinate -i` so a long call
+    can't be interrupted mid-flight by the Mac going to sleep. Confirmed
+    on 2026-12-27: a sleep/wake cycle mid-run left a Naukri page in a
+    broken state ("selectors not found") that looked exactly like a
+    rate-limit/throttle issue — it wasn't, the Mac had just slept while
+    unattended. -i only prevents idle sleep (display can still sleep),
+    deliberately not -d, so this doesn't fight a user actively working."""
+    proc = subprocess.Popen(["caffeinate", "-i"])
+    try:
+        yield
+    finally:
+        proc.terminate()
 
 
 class KillSwitchActive(Exception):

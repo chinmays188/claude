@@ -69,6 +69,22 @@ class LinkedInMCPClient:
     async def get_job_details(self, job_id: str):
         return await self.call("get_job_details", {"job_id": job_id})
 
+    async def search_posts(self, keywords: str, date_posted: str | None = None,
+                            content_type: str | None = None, max_pages: int = 3):
+        """Global keyword search over LinkedIn's "Posts" tab — catches
+        informal hiring posts that often appear before a formal job
+        listing exists. content_type="job_posts" restricts to posts that
+        LinkedIn itself has attached a 'Verified job' card to, which
+        carries a real /jobs/view/<id>/ reference — same job_id format
+        search_jobs returns, so these flow through the existing
+        job_exists/insert_job/get_job_details pipeline unchanged."""
+        args = {"keywords": keywords, "max_pages": max_pages}
+        if date_posted:
+            args["date_posted"] = date_posted
+        if content_type:
+            args["content_type"] = content_type
+        return await self.call("search_posts", args)
+
     async def search_companies(self, keywords: str):
         return await self.call("search_companies", {"keywords": keywords})
 

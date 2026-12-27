@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from mcp_linkedin_client import LinkedInMCPClient
-from state import DB_PATH, ROOT, log_run, preflight, trigger_backoff, clear_backoff
+from state import DB_PATH, ROOT, log_run, preflight, trigger_backoff, clear_backoff, prevent_sleep
 
 CONFIG_PATH = ROOT / "config" / "target_profile.json"
 AGENT_CONFIG_PATH = ROOT / "config" / "agent_config.json"
@@ -32,6 +32,24 @@ _NOISE_LINE = re.compile(
     re.IGNORECASE,
 )
 _LOCATION_LINE = re.compile(r".+\((On-site|Remote|Hybrid)\)\s*$")
+
+# Deterministic pre-check — LinkedIn's and Naukri's own search results both
+# mix in unrelated "related"/promoted listings even for an exact keyword
+# query (e.g. a "Senior Software Engineer" card showing up for an
+# "AI Product Manager" search). This guards discovery itself — no
+# get_job_details call, no insert, no LLM scoring cost spent — rather than
+# relying solely on scoring.py to reject it later.
+_PM_TITLE_RE = re.compile(
+    r"product\s+manager|product\s+owner|program\s+manager|product\s+lead|"
+    r"product\s+management|\bapm\b|\bgpm\b",
+    re.IGNORECASE,
+)
+
+
+def title_matches_target(title):
+    if not title:
+        return False
+    return bool(_PM_TITLE_RE.search(title))
 
 
 def load_target_profile():
@@ -109,6 +127,8 @@ async def run_discovery():
                     cards = parse_search_cards(search_text)
 
                     for job_id, card in zip(job_ids, cards):
+                        if not title_matches_target(card["title"]):
+                            continue
                         if job_exists(conn, job_id):
                             continue
                         if client.calls_made >= remaining_budget:
@@ -144,7 +164,8 @@ async def run_discovery():
 
 
 if __name__ == "__main__":
-    jobs, err = asyncio.run(run_discovery())
+    with prevent_sleep():
+        jobs, err = asyncio.run(run_discovery())
     if err:
         print(f"Discovery run ended with error (backoff triggered): {err}")
     else:

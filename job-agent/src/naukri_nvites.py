@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 
 from naukri_mcp_client import NaukriMCPClient
 from digest import send_digest_email
-from state import ROOT, preflight, load_config, log_run, trigger_backoff, clear_backoff
+from state import ROOT, preflight, load_config, log_run, trigger_backoff, clear_backoff, prevent_sleep
 
 load_dotenv(ROOT / "config" / ".env", override=True)
 
@@ -53,7 +53,8 @@ async def run_nvite_review():
 
 
 if __name__ == "__main__":
-    report, err = asyncio.run(run_nvite_review())
+    with prevent_sleep():
+        report, err = asyncio.run(run_nvite_review())
     if err:
         print(f"NVite review ended with error (backoff triggered): {err}")
     else:
