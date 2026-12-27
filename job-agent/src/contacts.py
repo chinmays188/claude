@@ -3,6 +3,7 @@ import re
 import sqlite3
 
 from mcp_linkedin_client import LinkedInMCPClient
+from discovery import company_names_match
 from state import DB_PATH, load_config, log_run, preflight, trigger_backoff, clear_backoff, prevent_sleep
 
 # Checked in this order — more specific phrases (e.g. "product manager")
@@ -101,19 +102,6 @@ def insert_contact(conn, job_id, contact, rank):
     conn.commit()
 
 
-def _names_roughly_match(a, b):
-    """Cheap fuzzy match for company display name vs. the name the job
-    listing gave us — tolerant of suffixes like 'Inc'/'Ltd'/'India' and
-    case, but still rejects an unrelated company."""
-    def normalize(s):
-        s = re.sub(r"\b(inc|ltd|india|pvt|limited|corp|corporation|technologies|tech)\b", "", s.lower())
-        return re.sub(r"[^a-z0-9]", "", s)
-    na, nb = normalize(a or ""), normalize(b or "")
-    if not na or not nb:
-        return False
-    return na in nb or nb in na
-
-
 def resolve_company_slug(search_result):
     """First company reference from search_companies() is the best-guess
     page — verified against the real company name in a later step via
@@ -141,7 +129,7 @@ def verify_company_and_get_urn(profile_result, expected_company_name):
         return False, None
     about_text = profile_result.get("sections", {}).get("about", "")
     first_line = next((ln.strip() for ln in about_text.splitlines() if ln.strip()), "")
-    verified = _names_roughly_match(first_line, expected_company_name)
+    verified = company_names_match(first_line, expected_company_name)
 
     urn = None
     for ref in profile_result.get("references", {}).get("about", []):

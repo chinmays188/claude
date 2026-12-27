@@ -11,7 +11,7 @@ SOURCE = "naukri"
 POSTED_WITHIN_DAYS = 1
 
 
-async def run_discovery_naukri():
+async def run_discovery_naukri(max_results=None):
     """Mirrors discovery.run_discovery(), but against Naukri via its own
     MCP server/venv, with its own daily ceiling/backoff (source="naukri"
     throughout) so it can never eat into LinkedIn's budget or vice versa.
@@ -31,6 +31,8 @@ async def run_discovery_naukri():
         async with NaukriMCPClient() as client:
             for role in profile["roles"]:
                 for location in profile["locations"]:
+                    if max_results is not None and len(new_jobs) >= max_results:
+                        break
                     if client.calls_made >= remaining_budget:
                         break
                     result = await client.search_jobs(
@@ -41,6 +43,8 @@ async def run_discovery_naukri():
                         continue
 
                     for card in result:
+                        if max_results is not None and len(new_jobs) >= max_results:
+                            break
                         if not title_matches_target(card.get("title")):
                             continue
                         url = card.get("url")

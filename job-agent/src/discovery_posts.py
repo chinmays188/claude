@@ -42,7 +42,7 @@ def parse_job_posting_header(jd_text):
     return title, company, location
 
 
-async def run_discovery_posts():
+async def run_discovery_posts(max_results=None):
     """Mirrors discovery.run_discovery(), but sources job_ids from informal
     hiring posts on LinkedIn's Posts tab instead of search_jobs — these
     often appear before a formal job listing exists. Jobs found here flow
@@ -59,6 +59,8 @@ async def run_discovery_posts():
     try:
         async with LinkedInMCPClient() as client:
             for role in profile["roles"]:
+                if max_results is not None and len(new_jobs) >= max_results:
+                    break
                 if client.calls_made >= remaining_budget:
                     break
                 result = await client.search_posts(
@@ -68,6 +70,8 @@ async def run_discovery_posts():
                 job_ids = _job_ids_from_refs(result)
 
                 for job_id in job_ids:
+                    if max_results is not None and len(new_jobs) >= max_results:
+                        break
                     if job_exists(conn, job_id):
                         continue
                     if client.calls_made >= remaining_budget:

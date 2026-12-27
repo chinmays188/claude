@@ -52,6 +52,20 @@ def title_matches_target(title):
     return bool(_PM_TITLE_RE.search(title))
 
 
+def company_names_match(a, b):
+    """Cheap fuzzy match for company display name vs. the name the job
+    listing gave us — tolerant of suffixes like 'Inc'/'Ltd'/'India' and
+    case, but still rejects an unrelated company. Shared by scoring.py
+    (target-company matching) and contacts.py (company verification)."""
+    def normalize(s):
+        s = re.sub(r"\b(inc|ltd|india|pvt|limited|corp|corporation|technologies|tech)\b", "", s.lower())
+        return re.sub(r"[^a-z0-9]", "", s)
+    na, nb = normalize(a or ""), normalize(b or "")
+    if not na or not nb:
+        return False
+    return na in nb or nb in na
+
+
 def load_target_profile():
     with open(CONFIG_PATH) as f:
         return json.load(f)
@@ -102,7 +116,7 @@ def parse_search_cards(text):
     return cards
 
 
-async def run_discovery():
+async def run_discovery(max_results=None):
     remaining_budget = preflight()
     profile = load_target_profile()
     conn = sqlite3.connect(DB_PATH)
@@ -114,6 +128,8 @@ async def run_discovery():
         async with LinkedInMCPClient() as client:
             for role in profile["roles"]:
                 for location in profile["locations"]:
+                    if max_results is not None and len(new_jobs) >= max_results:
+                        break
                     if client.calls_made >= remaining_budget:
                         break
                     result = await client.search_jobs(
@@ -127,6 +143,8 @@ async def run_discovery():
                     cards = parse_search_cards(search_text)
 
                     for job_id, card in zip(job_ids, cards):
+                        if max_results is not None and len(new_jobs) >= max_results:
+                            break
                         if not title_matches_target(card["title"]):
                             continue
                         if job_exists(conn, job_id):

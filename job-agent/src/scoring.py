@@ -5,7 +5,7 @@ import sqlite3
 from dotenv import load_dotenv
 
 import llm_client
-from discovery import load_target_profile
+from discovery import load_target_profile, company_names_match
 from state import DB_PATH, ROOT
 
 load_dotenv(ROOT / "config" / ".env", override=True)
@@ -18,6 +18,11 @@ AUTO_INCLUDE_FLOOR = 0.9  # score floor for auto-included jobs — a guarantee, 
 AUTO_INCLUDE_GATE = 0.5  # floor only applies if the LLM's own score is at least this —
                           # prevents the floor from overriding a job the model has already
                           # correctly identified as irrelevant just because a keyword matched
+
+TARGET_COMPANY_FLOOR = 0.9  # same floor as auto-include keywords — a genuine PM role at a
+                             # target company shouldn't get buried just because the JD isn't
+                             # about Voice AI/CX specifically; the company itself is the signal
+TARGET_COMPANY_GATE = 0.5   # same reasoning as AUTO_INCLUDE_GATE
 
 SCORING_PROMPT = """You are screening job descriptions against a candidate's target profile.
 Score each job's relevance from 0.0 to 1.0 based on role/title match, domain match, and
@@ -81,6 +86,18 @@ def location_matches_target(job, profile):
     return any(t in location for t in targets)
 
 
+def load_target_companies():
+    path = ROOT / "config" / "target_companies.json"
+    if not path.exists():
+        return []
+    with open(path) as f:
+        return json.load(f)
+
+
+def is_target_company(target_companies, job):
+    return any(company_names_match(job["company"], c) for c in target_companies)
+
+
 def is_auto_included(profile, job):
     """Job titles/descriptions matching auto_include_keywords (e.g. agentic
     AI, AI, CX) are guaranteed a high score floor — but still get scored by
@@ -128,6 +145,7 @@ def score_batch(profile, jobs):
 
 def run_scoring():
     profile = load_target_profile()
+    target_companies = load_target_companies()
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -184,6 +202,9 @@ def run_scoring():
             if is_auto_included(profile, job) and AUTO_INCLUDE_GATE <= score < AUTO_INCLUDE_FLOOR:
                 score = AUTO_INCLUDE_FLOOR
                 reason = f"{reason} (auto-include floor applied: matches an auto_include_keyword)"
+            if is_target_company(target_companies, job) and TARGET_COMPANY_GATE <= score < TARGET_COMPANY_FLOOR:
+                score = TARGET_COMPANY_FLOOR
+                reason = f"{reason} (target-company floor applied: {job['company']} is on your target companies list)"
             candidates.append((job, score, reason))
     conn.commit()
 

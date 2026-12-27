@@ -37,6 +37,26 @@ CREATE TABLE IF NOT EXISTS contacts (
         CHECK (send_status IN ('draft', 'approved', 'sent'))
 );
 
+CREATE TABLE IF NOT EXISTS company_outreach_log (
+    company TEXT PRIMARY KEY,
+    attempted_at TEXT NOT NULL,
+    contact_search_status TEXT NOT NULL DEFAULT 'not_attempted'
+        CHECK (contact_search_status IN
+            ('not_attempted', 'found', 'no_contacts_found', 'company_unverified'))
+);
+
+CREATE TABLE IF NOT EXISTS company_contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company TEXT NOT NULL,
+    name TEXT NOT NULL,
+    title TEXT,
+    profile_url TEXT,
+    rank INTEGER,
+    message_draft TEXT,
+    send_status TEXT NOT NULL DEFAULT 'draft'
+        CHECK (send_status IN ('draft', 'approved', 'sent'))
+);
+
 CREATE TABLE IF NOT EXISTS run_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp TEXT NOT NULL,
@@ -62,6 +82,7 @@ CREATE TABLE IF NOT EXISTS stage_runs (
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_contacts_job_id ON contacts(job_id);
 CREATE INDEX IF NOT EXISTS idx_stage_runs_run_id ON stage_runs(run_id);
+CREATE INDEX IF NOT EXISTS idx_company_contacts_company ON company_contacts(company);
 """
 
 
