@@ -36,6 +36,7 @@ import digest  # noqa: E402
 import company_outreach  # noqa: E402
 import naukri_profile_touch  # noqa: E402
 import naukri_nvites  # noqa: E402
+import linkedin_messages  # noqa: E402
 import sqlite3  # noqa: E402
 from state import DB_PATH  # noqa: E402
 
@@ -131,6 +132,13 @@ def run_naukri_nvites_stage():
     return "nvite report queued for the next consolidated digest" if report else "no nvites to report"
 
 
+def run_linkedin_messages_stage():
+    sections, err = asyncio.run(linkedin_messages.run_linkedin_message_review())
+    if err:
+        raise RuntimeError(f"linkedin message review errored: {err}")
+    return f"{len(sections)} conversation(s) drafted, queued for the next consolidated digest" if sections else "no messages to report"
+
+
 def run_consolidated_digest_stage():
     """One email across all 3 ways, instead of a separate send per source —
     per explicit user decision. Builds fresh from the DB each time, so a
@@ -177,6 +185,12 @@ def run_consolidated_digest_stage():
     if nvite_rows:
         sections.append("=== WAY 3: NAUKRI NVITES ===\n" + "\n\n".join(r["content"] for r in nvite_rows))
 
+    message_rows = conn.execute(
+        "SELECT id, content FROM pending_digest_items WHERE section = 'linkedin_messages' AND sent = 0"
+    ).fetchall()
+    if message_rows:
+        sections.append("=== LINKEDIN MESSAGES ===\n" + "\n\n".join(r["content"] for r in message_rows))
+
     if not sections:
         conn.close()
         return "nothing pending — no digest sent"
@@ -194,16 +208,18 @@ def run_consolidated_digest_stage():
             )
         )
         conn.commit()
-    if nvite_rows:
+    digest_item_ids = [r["id"] for r in nvite_rows] + [r["id"] for r in message_rows]
+    if digest_item_ids:
         conn.execute(
             "UPDATE pending_digest_items SET sent = 1 WHERE id IN ({})".format(
-                ",".join(str(r["id"]) for r in nvite_rows)
+                ",".join(str(i) for i in digest_item_ids)
             )
         )
         conn.commit()
     conn.close()
 
     return (f"sent: {len(job_digests)} job(s), {len(company_rows)} company contact(s), "
+            f"{len(message_rows)} linkedin message(s), "
             f"{len(nvite_rows)} nvite report(s)")
 
 
@@ -216,6 +232,7 @@ STAGE_RUNNERS = {
     "company_outreach": run_company_outreach_stage,
     "naukri_profile_touch": run_naukri_profile_touch_stage,
     "naukri_nvites": run_naukri_nvites_stage,
+    "linkedin_messages": run_linkedin_messages_stage,
     "consolidated_digest": run_consolidated_digest_stage,
 }
 
@@ -259,17 +276,30 @@ def run(resume_run_id=None):
 
     print(f"Run ID: {run_id}")
 
+    failed_stages = []
     with prevent_sleep():
         for stage_name in stages_to_run:
             stage_index = STAGES.index(stage_name) + 1
             try:
                 hand_off_to_stage(run_id, stage_name, stage_index)
-            except Exception:
-                print(f"Run stopped at stage '{stage_name}'. Resume later with: "
-                      f"python3 orchestrator.py --resume {run_id}")
-                sys.exit(1)
+            except Exception as e:
+                # Stages are mostly independent side-pipelines (company
+                # outreach, Naukri touch/Nvites, the final consolidated
+                # digest) that don't depend on each other succeeding —
+                # observed live 2026-12-27: Naukri's daily ceiling being
+                # exhausted at stage 8 used to hard-stop the run, which
+                # blocked stage 9 (consolidated_digest) from ever sending
+                # content that had nothing to do with Naukri at all.
+                # Record the failure and keep going instead.
+                failed_stages.append((stage_name, str(e)))
 
-    print("Run complete.")
+    if failed_stages:
+        print("Run finished with failed stage(s):")
+        for name, err in failed_stages:
+            print(f"  - {name}: {err}")
+        print(f"Resume a specific stage later with: python3 orchestrator.py --resume {run_id}")
+    else:
+        print("Run complete.")
 
 
 if __name__ == "__main__":

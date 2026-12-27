@@ -128,3 +128,20 @@ class LinkedInMCPClient:
     async def connect_with_person(self, linkedin_username: str, note: str = ""):
         # Only ever called after explicit user approval — see digest.py / approve flow.
         return await self.call("connect_with_person", {"linkedin_username": linkedin_username, "note": note})
+
+    async def get_inbox(self, limit: int = 20):
+        return await self.call("get_inbox", {"limit": limit})
+
+    async def get_conversation(self, thread_id: str | None = None, linkedin_username: str | None = None):
+        args = {}
+        if thread_id:
+            args["thread_id"] = thread_id
+        if linkedin_username:
+            args["linkedin_username"] = linkedin_username
+        return await self.call("get_conversation", args)
+
+    async def reply_to_conversation(self, thread_id: str, message: str, confirm_send: bool = False):
+        # Only ever called after explicit user approval — see digest.py / approve flow.
+        return await self.call("reply_to_conversation", {
+            "thread_id": thread_id, "message": message, "confirm_send": confirm_send,
+        })

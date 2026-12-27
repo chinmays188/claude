@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS stage_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL,
     stage TEXT NOT NULL
-        CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'consolidated_digest')),
+        CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'linkedin_messages', 'consolidated_digest')),
     status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'running', 'completed', 'failed', 'skipped')),
     started_at TEXT,
@@ -268,7 +268,7 @@ def migrate_stage_runs_table(conn):
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='stage_runs'"
     ).fetchone()
-    if row and "consolidated_digest" not in (row[0] or ""):
+    if row and "linkedin_messages" not in (row[0] or ""):
         conn.executescript("""
             ALTER TABLE stage_runs RENAME TO stage_runs_old;
 
@@ -276,7 +276,7 @@ def migrate_stage_runs_table(conn):
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 run_id TEXT NOT NULL,
                 stage TEXT NOT NULL
-                    CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'consolidated_digest')),
+                    CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'linkedin_messages', 'consolidated_digest')),
                 status TEXT NOT NULL DEFAULT 'pending'
                     CHECK (status IN ('pending', 'running', 'completed', 'failed', 'skipped')),
                 started_at TEXT,
@@ -293,7 +293,7 @@ def migrate_stage_runs_table(conn):
             CREATE INDEX IF NOT EXISTS idx_stage_runs_run_id ON stage_runs(run_id);
         """)
         conn.commit()
-        print("Migrated stage_runs table: widened stage CHECK to include 'naukri_profile_touch', 'naukri_nvites', 'consolidated_digest'")
+        print("Migrated stage_runs table: widened stage CHECK to include 'linkedin_messages'")
 
 
 def migrate_run_log_table(conn):
