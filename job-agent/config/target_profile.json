@@ -1,11 +1,8 @@
 {
   "roles": [
-    "AI Product Manager",
-    "Product Manager - AI",
-    "Product Manager - Voice AI",
-    "Product Manager - Conversational AI",
-    "Product Manager - Customer Experience",
-    "Senior Product Manager - AI"
+    "Product Manager",
+    "Senior Product Manager",
+    "AI Product Manager"
   ],
   "domains": [
     "Voice AI",
@@ -15,8 +12,6 @@
     "Agent Assist"
   ],
   "locations": [
-    "Bangalore",
-    "Bengaluru",
     "New Delhi",
     "Gurgaon",
     "Gurugram",
