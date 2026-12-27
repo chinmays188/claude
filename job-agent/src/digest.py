@@ -34,7 +34,8 @@ def build_digest_for_job(conn, job):
         for c in contacts:
             lines.append(f"{c['rank']}. {c['name']} — {c['title']}")
             lines.append(f"   Profile: {c['profile_url']}")
-            lines.append(f"   Draft: {c['message_draft']}")
+            lines.append(f"   Step 1 — connection request note (send this first, most are not 1st-degree): {c['connection_note'] or 'n/a'}")
+            lines.append(f"   Step 2 — message draft (send after they accept): {c['message_draft']}")
             lines.append("")
     else:
         explanation = _CONTACT_STATUS_EXPLANATIONS.get(

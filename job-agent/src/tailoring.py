@@ -78,12 +78,18 @@ What real tailoring means here:
    keywords. Do not bold more than ~30% of a bullet's text, and do not treat bolding as a substitute
    for #1 and #2 above.
 
-Keep every experience/passion-project bullet to roughly 110-120 characters (including any
-**bold** markup) so it renders on a single line — tighten wording, drop redundant qualifiers,
-but never cut a metric, number, or the core claim of the bullet. Career summary bullets are the
-one exception and may run longer / wrap to two lines.
+Keep every bullet to roughly 110-120 characters (including any **bold** markup) so it renders on
+a single line — tighten wording, drop redundant qualifiers, but never cut a metric, number, or the
+core claim of the bullet. The per-role achievement line (an italic, non-bulleted recognition/award
+line, not every role has one) is the one exception and may run longer / wrap to two lines.
 
-For every bullet in the master resume's career_summary, experience[].bullets, and
+Each role's bullets are organized into groups — some have a sub-heading label (e.g. "Marketplace
+Operations & Strategy"), some don't (label is null, meaning those bullets sit directly under the
+role header with no sub-heading). Preserve this grouping structure: you may reorder bullets WITHIN
+a group, reorder or cut entire groups, or cut individual bullets, but do not invent new group
+labels or move a bullet into a different group than it started in.
+
+For every achievement and bullet in the master resume's experience[].groups[].bullets and
 passion_projects, report in the diff what you did to it and why. The reason must say WHY this
 specific JD justifies the choice — "reframed to lead with marketplace ops since the JD is about
 a logistics platform, not CX" is a real reason; "reworded for clarity" is not. If a bullet's
@@ -98,11 +104,17 @@ Master resume (JSON, bullets tagged by skill/domain/impact_area):
 
 Return ONLY a JSON object with this shape:
 {{
-  "career_summary": [<selected/reordered/reframed summary bullet texts with **bold** spans, max 3>],
   "experience": [
-    {{"company": "...", "title": "...", "start_date": "...", "end_date": "...",
-      "bullets": [<reframed bullet texts with **bold** spans, reordered by relevance — cut
-        weaker bullets from less-relevant roles rather than keeping every one>]}}
+    {{"company": "...", "title": "...", "subtitle": "<copied unchanged from the master resume, e.g. '(Post MBA)'>",
+      "start_date": "...", "end_date": "...",
+      "achievement": <reframed achievement text with **bold** spans, or null if this role has none
+        or it was cut>,
+      "groups": [
+        {{"label": <the group's original label, unchanged, or null>,
+          "bullets": [<reframed bullet texts with **bold** spans, reordered within this group by
+            relevance — cut weaker bullets rather than keeping every one, especially in
+            less-relevant roles>]}}
+      ]}}
   ],
   "skills": {{
     "functional": [<most relevant skills from master resume's skills.functional, ordered by relevance, keep all that are relevant>],
@@ -111,10 +123,10 @@ Return ONLY a JSON object with this shape:
   }},
   "passion_projects": [<selected/reordered passion_projects bullet texts with **bold** spans, keep all but reorder by relevance>],
   "diff": [
-    {{"original_text": "<exact original bullet text from the master resume, WITHOUT any **bold** markup>",
-      "new_text": "<the bullet text exactly as it appears in career_summary/experience/passion_projects above,
-        WITH its **bold** markup intact if it has any — null only if this bullet was left out entirely>",
-      "section": "career_summary|experience|passion_projects",
+    {{"original_text": "<exact original achievement/bullet text from the master resume, WITHOUT any **bold** markup>",
+      "new_text": "<the text exactly as it appears in experience/passion_projects above, WITH its
+        **bold** markup intact if it has any — null only if this achievement/bullet was cut entirely>",
+      "section": "achievement|experience|passion_projects",
       "reason": "<one sentence tied to THIS job's actual domain/priorities — why reframed this way,
         why cut, or — rarely — why kept verbatim>"}}
   ]
@@ -125,6 +137,19 @@ Return ONLY a JSON object with this shape:
 def load_master_resume():
     with open(MASTER_RESUME_PATH) as f:
         return json.load(f)
+
+
+def flat_role_bullets(role):
+    """Flattens a role's achievement + grouped bullets into one plain list
+    of strings — used wherever a prompt just needs the candidate's real
+    accomplishments as context (outreach drafting, LinkedIn replies), not
+    the PDF's groups/sub-headings structure itself."""
+    texts = []
+    if role.get("achievement"):
+        texts.append(role["achievement"]["text"])
+    for group in role.get("groups", []):
+        texts.extend(b["text"] for b in group["bullets"])
+    return texts
 
 
 def strip_code_fence(text):
@@ -182,7 +207,7 @@ def enforce_bullet_length(tailored, diff_entries):
     """Re-prompts Claude for a shorter version of any experience/passion-
     project bullet still over BULLET_CHAR_LIMIT after the main tailoring
     call — the prompt's length guidance alone isn't reliably followed.
-    Career summary is exempt (it's allowed to wrap to two lines).
+    The achievement line is exempt (it's allowed to wrap to two lines).
 
     Also updates the matching diff entry's new_text so the review email
     reflects the bullet that will actually render, not the pre-tighten
@@ -199,7 +224,8 @@ def enforce_bullet_length(tailored, diff_entries):
         return tightened
 
     for role in tailored.get("experience", []):
-        role["bullets"] = [tighten_and_sync(b) for b in role["bullets"]]
+        for group in role.get("groups", []):
+            group["bullets"] = [tighten_and_sync(b) for b in group["bullets"]]
     tailored["passion_projects"] = [
         tighten_and_sync(b) for b in tailored.get("passion_projects", [])
     ]
@@ -236,6 +262,12 @@ _ROLE_DATE_STYLE = ParagraphStyle(
     "RoleDateStyle", parent=_STYLES["Normal"], fontName=_BOLD_FONT, fontSize=10.5, alignment=2,  # right
 )
 _BODY_STYLE = ParagraphStyle("BodyStyle", parent=_STYLES["Normal"], fontSize=10, leading=13)
+_ACHIEVEMENT_STYLE = ParagraphStyle(
+    "AchievementStyle", parent=_STYLES["Normal"], fontName=_BASE_FONT, fontSize=10, leading=13, spaceAfter=1,
+)
+_GROUP_LABEL_STYLE = ParagraphStyle(
+    "GroupLabelStyle", parent=_STYLES["Normal"], fontName=_BOLD_FONT, fontSize=10, leading=13, spaceBefore=2,
+)
 
 _BOLD_MARKDOWN_RE = re.compile(r"\*\*(.+?)\*\*")
 
@@ -273,40 +305,6 @@ def markdown_bold_to_plain(text):
     return _BOLD_MARKDOWN_RE.sub(r"\1", text or "")
 
 
-def section_heading(text):
-    """Full-width gray band behind bold white section-header text, matching
-    the master resume's shaded section dividers."""
-    table = Table(
-        [[Paragraph(text, _SECTION_HEADING_STYLE)]],
-        colWidths=[7 * inch],
-    )
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), _HEADER_GRAY),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("LEFTPADDING", (0, 0), (-1, -1), 4),
-    ]))
-    return table
-
-
-def role_header_row(role):
-    """Title/company left, date range right, on one shaded row — matches the
-    master resume's role-header bands."""
-    table = Table(
-        [[
-            Paragraph(markdown_bold_to_reportlab(f"{role['title']}, {role['company']}"), _ROLE_TITLE_STYLE),
-            Paragraph(f"({role['start_date']} - {role['end_date']})", _ROLE_DATE_STYLE),
-        ]],
-        colWidths=[5 * inch, 2 * inch],
-    )
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), _ROLE_ROW_GRAY),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-        ("LEFTPADDING", (0, 0), (-1, -1), 4),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-    ]))
-    return table
 
 
 def _build_styles(scale):
@@ -326,7 +324,13 @@ def _build_styles(scale):
     )
     role_title_style = ParagraphStyle("RoleTitleStyle2", parent=_ROLE_TITLE_STYLE, fontSize=10.5 * scale)
     role_date_style = ParagraphStyle("RoleDateStyle2", parent=_ROLE_DATE_STYLE, fontSize=10.5 * scale)
-    return bullet_style, body_style, section_style, role_title_style, role_date_style
+    achievement_style = ParagraphStyle(
+        "AchievementStyle2", parent=_ACHIEVEMENT_STYLE, fontSize=body_size, leading=body_size * 1.3,
+    )
+    group_label_style = ParagraphStyle(
+        "GroupLabelStyle2", parent=_GROUP_LABEL_STYLE, fontSize=body_size, leading=body_size * 1.3,
+    )
+    return bullet_style, body_style, section_style, role_title_style, role_date_style, achievement_style, group_label_style
 
 
 def _section_heading(text, section_style, content_width):
@@ -342,9 +346,12 @@ def _section_heading(text, section_style, content_width):
 
 def _role_header_row(role, role_title_style, role_date_style, col_widths):
     date_range = f"({format_resume_date(role['start_date'])} - {format_resume_date(role['end_date'])})"
+    title_line = f"{role['title']}, {role['company']}"
+    if role.get("subtitle"):
+        title_line += f" {role['subtitle']}"
     table = Table(
         [[
-            Paragraph(markdown_bold_to_reportlab(f"{role['title']}, {role['company']}"), role_title_style),
+            Paragraph(markdown_bold_to_reportlab(title_line), role_title_style),
             Paragraph(date_range, role_date_style),
         ]],
         colWidths=col_widths,
@@ -360,12 +367,16 @@ def _role_header_row(role, role_title_style, role_date_style, col_widths):
 
 
 def _build_story(master_resume, tailored, scale, spacer_scale, content_width):
-    bullet_style, body_style, section_style, role_title_style, role_date_style = _build_styles(scale)
+    (bullet_style, body_style, section_style, role_title_style, role_date_style,
+     achievement_style, group_label_style) = _build_styles(scale)
     contact = master_resume["contact"]
     role_col_widths = [content_width - 2 * inch, 2 * inch]
 
     def sp(base_pt):
         return Spacer(1, max(2, base_pt * spacer_scale))
+
+    def bullet_para(text):
+        return Paragraph("•&nbsp;&nbsp;" + markdown_bold_to_reportlab(text), bullet_style)
 
     headline_parts = [master_resume["headline"]]
     if contact.get("portfolio_url"):
@@ -385,10 +396,6 @@ def _build_story(master_resume, tailored, scale, spacer_scale, content_width):
         Paragraph(master_resume["name"], _NAME_STYLE),
         Paragraph(headline_line, _HEADLINE_STYLE),
         sp(4),
-        _section_heading("Career Summary", section_style, content_width),
-        sp(4),
-        *[Paragraph(markdown_bold_to_reportlab(b), bullet_style) for b in tailored["career_summary"]],
-        sp(8),
         _section_heading("Professional Experience", section_style, content_width),
     ]
 
@@ -396,7 +403,12 @@ def _build_story(master_resume, tailored, scale, spacer_scale, content_width):
         story.append(sp(6))
         story.append(_role_header_row(role, role_title_style, role_date_style, role_col_widths))
         story.append(sp(3))
-        story.extend(Paragraph(markdown_bold_to_reportlab(b), bullet_style) for b in role["bullets"])
+        if role.get("achievement"):
+            story.append(Paragraph(f"<i>{markdown_bold_to_reportlab(role['achievement'])}</i>", achievement_style))
+        for group in role.get("groups", []):
+            if group.get("label"):
+                story.append(Paragraph(f"<u>{group['label']}</u>", group_label_style))
+            story.extend(bullet_para(b) for b in group["bullets"])
 
     story.append(sp(8))
     story.append(_section_heading("Education", section_style, content_width))
@@ -418,7 +430,7 @@ def _build_story(master_resume, tailored, scale, spacer_scale, content_width):
         story.append(sp(8))
         story.append(_section_heading("Passion Projects", section_style, content_width))
         story.append(sp(4))
-        story.extend(Paragraph(markdown_bold_to_reportlab(b), bullet_style) for b in tailored["passion_projects"])
+        story.extend(bullet_para(b) for b in tailored["passion_projects"])
 
     story.append(sp(10))
     story.append(HRFlowable(width="100%", thickness=0.5, color=HexColor("#999999")))
@@ -429,14 +441,14 @@ def _build_story(master_resume, tailored, scale, spacer_scale, content_width):
 
 def _shrink_tailored_content(tailored):
     """Drop the lowest-priority content when even the smallest font/margin
-    pass still overflows one page: career_summary down to 2 bullets, then
-    drop passion_projects entirely (both are the most dispensable sections —
-    experience bullets and skills are the substance a recruiter needs)."""
+    pass still overflows one page: passion_projects first (most dispensable
+    section — experience and skills are the substance a recruiter needs),
+    then the oldest/least-relevant experience entry entirely."""
     shrunk = json.loads(json.dumps(tailored))  # deep copy
-    if len(shrunk.get("career_summary", [])) > 2:
-        shrunk["career_summary"] = shrunk["career_summary"][:2]
-    elif shrunk.get("passion_projects"):
+    if shrunk.get("passion_projects"):
         shrunk["passion_projects"] = []
+    elif len(shrunk.get("experience", [])) > 1:
+        shrunk["experience"] = shrunk["experience"][:-1]
     return shrunk
 
 

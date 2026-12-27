@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS contacts (
     profile_url TEXT,
     rank INTEGER,
     message_draft TEXT,
+    connection_note TEXT,
     send_status TEXT NOT NULL DEFAULT 'draft'
         CHECK (send_status IN ('draft', 'approved', 'sent'))
 );
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS company_contacts (
     profile_url TEXT,
     rank INTEGER,
     message_draft TEXT,
+    connection_note TEXT,
     send_status TEXT NOT NULL DEFAULT 'draft'
         CHECK (send_status IN ('draft', 'approved', 'sent'))
 );
@@ -313,6 +315,15 @@ def migrate_company_outreach_log_table(conn):
         print("Migrated company_outreach_log table: added about_excerpt")
 
 
+def migrate_connection_note_columns(conn):
+    for table in ("contacts", "company_contacts"):
+        cols = [row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+        if "connection_note" not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN connection_note TEXT")
+            conn.commit()
+            print(f"Migrated {table} table: added connection_note")
+
+
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
@@ -322,6 +333,7 @@ def init_db():
     migrate_stage_runs_table(conn)
     migrate_run_log_table(conn)
     migrate_company_outreach_log_table(conn)
+    migrate_connection_note_columns(conn)
     conn.close()
     print(f"DB initialized at {DB_PATH}")
 

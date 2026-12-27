@@ -6,7 +6,7 @@ from datetime import datetime
 
 import llm_client
 from mcp_linkedin_client import LinkedInMCPClient
-from tailoring import load_master_resume
+from tailoring import load_master_resume, flat_role_bullets
 from unified_contacts import record_contact
 from state import DB_PATH, preflight, log_run, trigger_backoff, clear_backoff, prevent_sleep
 
@@ -22,7 +22,7 @@ Conversation so far:
 {thread_text}
 
 Candidate name: {candidate_name}
-Candidate resume (JSON — headline, career_summary, experience):
+Candidate resume (JSON — headline, experience):
 {resume_json}
 
 Return ONLY the reply text, no preamble, no subject line.
@@ -32,10 +32,9 @@ Return ONLY the reply text, no preamble, no subject line.
 def _resume_summary(master_resume):
     return {
         "headline": master_resume["headline"],
-        "career_summary": [b["text"] for b in master_resume["career_summary"]],
         "experience": [
             {"title": role["title"], "company": role["company"],
-             "bullets": [b["text"] for b in role["bullets"]]}
+             "bullets": flat_role_bullets(role)}
             for role in master_resume["experience"]
         ],
     }

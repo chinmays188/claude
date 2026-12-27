@@ -5,7 +5,7 @@ from datetime import datetime
 
 from mcp_linkedin_client import LinkedInMCPClient
 from contacts import classify_contact, find_company_contacts, rank_contacts
-from tailoring import load_master_resume
+from tailoring import load_master_resume, flat_role_bullets
 from unified_contacts import already_contacted, record_contact
 from state import DB_PATH, ROOT, load_config, log_run, preflight, trigger_backoff, clear_backoff, prevent_sleep
 
@@ -53,11 +53,49 @@ Company's own About text (LinkedIn, use this to ground the message — do not go
 Contact: {contact_name}, {contact_title}
 
 Candidate name: {candidate_name}
-Candidate resume (JSON — headline, career_summary, and experience bullets):
+Candidate resume (JSON — headline and experience bullets):
 {resume_json}
 
 Sign off with the candidate's first name and the portfolio link. Return ONLY the message text, no preamble, no subject line.
 """
+
+# Most of these contacts are not 1st-degree connections — send_message only
+# works on profiles already directly messageable, so the real first action
+# is connect_with_person, whose invite note LinkedIn caps at roughly 200
+# characters (not documented by the tool itself, kept conservative here).
+# The longer DIRECT_OUTREACH_PROMPT draft above is for AFTER they accept,
+# not what actually goes out first.
+CONNECTION_NOTE_PROMPT = """Draft a LinkedIn CONNECTION REQUEST note (not a full message) from the
+candidate to this contact at {company} — this is sent with the invite itself, before they've
+accepted, so it must be extremely short.
+
+Hard requirements:
+- STRICT MAXIMUM 200 characters total, including spaces. This is a hard platform limit, not a
+  style preference — count characters and cut until you're under it.
+- One sentence. Name one real, specific reason tied to company_about if possible, or just a
+  brief honest reason for connecting if there isn't room to fit one.
+- No portfolio link, no multi-part pitch — there is no room for either here.
+- Do not invent facts about the candidate or the company.
+
+Company: {company}
+Company's own About text (for context only — most of this won't fit in 200 characters):
+{company_about}
+
+Contact: {contact_name}, {contact_title}
+Candidate name: {candidate_name}
+
+Return ONLY the note text, nothing else.
+"""
+
+
+def draft_connection_note(company, contact, master_resume, company_about=""):
+    prompt = CONNECTION_NOTE_PROMPT.format(
+        company=company, company_about=company_about or "(not available)",
+        contact_name=contact["name"], contact_title=contact["title"],
+        candidate_name=master_resume["name"],
+    )
+    note = llm_client.complete(prompt).strip()
+    return note[:200]  # hard backstop in case the model doesn't comply
 
 
 def load_target_companies():
@@ -101,10 +139,9 @@ def draft_message(company, contact, master_resume, company_about=""):
     tone = TONE_BY_CATEGORY.get(category, TONE_BY_CATEGORY["other"])
     resume_summary = {
         "headline": master_resume["headline"],
-        "career_summary": [b["text"] for b in master_resume["career_summary"]],
         "experience": [
             {"title": role["title"], "company": role["company"],
-             "bullets": [b["text"] for b in role["bullets"]]}
+             "bullets": flat_role_bullets(role)}
             for role in master_resume["experience"]
         ],
     }
@@ -189,8 +226,13 @@ async def run_company_outreach():
             "SELECT about_excerpt FROM company_outreach_log WHERE company = ?", (c["company"],)
         ).fetchone()
         company_about = about_row[0] if about_row else ""
-        message = draft_message(c["company"], {"name": c["name"], "title": c["title"]}, master_resume, company_about)
-        conn.execute("UPDATE company_contacts SET message_draft = ? WHERE id = ?", (message, c["id"]))
+        contact = {"name": c["name"], "title": c["title"]}
+        message = draft_message(c["company"], contact, master_resume, company_about)
+        note = draft_connection_note(c["company"], contact, master_resume, company_about)
+        conn.execute(
+            "UPDATE company_contacts SET message_draft = ?, connection_note = ? WHERE id = ?",
+            (message, note, c["id"]),
+        )
         conn.commit()
         record_contact(c.get("profile_url"), c["name"], c["company"], "company_outreach", "company_contacts", c["id"])
         n_drafted += 1

@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 import llm_client
 from contacts import classify_contact
 from state import DB_PATH, ROOT
-from tailoring import load_master_resume
+from tailoring import load_master_resume, flat_role_bullets
 from unified_contacts import already_contacted, record_contact
 
 load_dotenv(ROOT / "config" / ".env", override=True)
@@ -39,11 +39,46 @@ Job: {title} at {company}
 Contact: {contact_name}, {contact_title}
 
 Candidate name: {candidate_name}
-Candidate resume (JSON — headline, career_summary, and experience bullets):
+Candidate resume (JSON — headline and experience bullets):
 {resume_json}
 
 Sign off with the candidate's first name and the portfolio link. Return ONLY the message text, no preamble, no subject line.
 """
+
+# Most of these contacts are not 1st-degree connections — send_message only
+# works on profiles already directly messageable, so the real first action
+# is connect_with_person, whose invite note LinkedIn caps at roughly 200
+# characters (not documented by the tool itself, kept conservative here).
+# The longer DRAFT_PROMPT message above is for AFTER they accept the
+# connection, not what actually goes out first.
+CONNECTION_NOTE_PROMPT = """Draft a LinkedIn CONNECTION REQUEST note (not a full message) from the
+candidate to this contact — this is sent with the invite itself, before they've accepted, so it
+must be extremely short.
+
+Hard requirements:
+- STRICT MAXIMUM 200 characters total, including spaces. This is a hard platform limit, not a
+  style preference — count characters and cut until you're under it.
+- One sentence. Name the specific role/company tying this candidate to the contact if there's room,
+  or just a brief honest reason for connecting if there isn't.
+- No portfolio link, no multi-part pitch — there is no room for either here.
+- Do not invent experience or facts not present in the candidate's resume.
+
+Job: {title} at {company}
+Contact: {contact_name}, {contact_title}
+Candidate name: {candidate_name}
+
+Return ONLY the note text, nothing else.
+"""
+
+
+def draft_connection_note(job, contact, master_resume):
+    prompt = CONNECTION_NOTE_PROMPT.format(
+        title=job["title"], company=job["company"],
+        contact_name=contact["name"], contact_title=contact["title"],
+        candidate_name=master_resume["name"],
+    )
+    note = llm_client.complete(prompt).strip()
+    return note[:200]  # hard backstop in case the model doesn't comply
 
 
 def draft_message(job, contact, master_resume):
@@ -51,10 +86,9 @@ def draft_message(job, contact, master_resume):
     tone = TONE_BY_CATEGORY.get(category, TONE_BY_CATEGORY["other"])
     resume_summary = {
         "headline": master_resume["headline"],
-        "career_summary": [b["text"] for b in master_resume["career_summary"]],
         "experience": [
             {"title": role["title"], "company": role["company"],
-             "bullets": [b["text"] for b in role["bullets"]]}
+             "bullets": flat_role_bullets(role)}
             for role in master_resume["experience"]
         ],
     }
@@ -101,7 +135,11 @@ def run_outreach_drafting():
         job = {"title": c["job_title"], "company": c["job_company"], "jd_text": c["job_jd_text"]}
         contact = {"name": c["name"], "title": c["title"]}
         message = draft_message(job, contact, master_resume)
-        conn.execute("UPDATE contacts SET message_draft = ? WHERE id = ?", (message, c["id"]))
+        note = draft_connection_note(job, contact, master_resume)
+        conn.execute(
+            "UPDATE contacts SET message_draft = ?, connection_note = ? WHERE id = ?",
+            (message, note, c["id"]),
+        )
         conn.commit()
         record_contact(c.get("profile_url"), c["name"], c["job_company"], "job_outreach", "contacts", c["id"])
         drafted += 1

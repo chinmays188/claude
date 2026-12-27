@@ -206,13 +206,18 @@ def run_consolidated_digest_stage():
                 "-" * 70,
                 f"Company: {c['company']}  |  Contact: {c['name']} ({c['title']})",
                 f"Profile: {c['profile_url']}", "",
-                c["message_draft"], "",
+                f"Step 1 — connection request note (send this first, most are not 1st-degree): {c.get('connection_note') or 'n/a'}",
+                "",
+                f"Step 2 — message draft (send after they accept): {c['message_draft']}", "",
             ]
             contact_cards.append(
                 f'<div style="{_CARD_STYLE}">'
                 f'<strong>{_h(c["company"])}</strong> — {_h(c["name"])} ({_h(c["title"])})<br>'
                 f'<a href="{_h(c["profile_url"])}">Profile</a>'
-                f'<div style="margin-top:8px;white-space:pre-wrap;font-size:13px;">{_h(c["message_draft"])}</div>'
+                f'<div style="margin-top:8px;font-size:13px;"><strong>Step 1 — connection note (send first):</strong>'
+                f'<div style="white-space:pre-wrap;">{_h(c.get("connection_note") or "n/a")}</div></div>'
+                f'<div style="margin-top:8px;font-size:13px;"><strong>Step 2 — message draft (after they accept):</strong>'
+                f'<div style="white-space:pre-wrap;">{_h(c["message_draft"])}</div></div>'
                 f'</div>'
             )
         sections.append("\n".join(lines))
