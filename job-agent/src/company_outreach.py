@@ -1,20 +1,15 @@
 import asyncio
 import json
-import os
 import sqlite3
 from datetime import datetime
 
-from dotenv import load_dotenv
-
 from mcp_linkedin_client import LinkedInMCPClient
 from contacts import classify_contact, find_company_contacts, rank_contacts
-from digest import send_digest_email
 from tailoring import load_master_resume
+from unified_contacts import already_contacted, record_contact
 from state import DB_PATH, ROOT, load_config, log_run, preflight, trigger_backoff, clear_backoff, prevent_sleep
 
 import llm_client
-
-load_dotenv(ROOT / "config" / ".env", override=True)
 
 TONE_BY_CATEGORY = {
     "hiring_manager": "direct — introduce yourself briefly, ask if they're hiring for Product roles or could point you to the right person",
@@ -167,47 +162,32 @@ async def run_company_outreach():
     ).fetchall()
     for row in rows:
         c = dict(row)
+        if already_contacted(c.get("profile_url")):
+            conn.execute(
+                "UPDATE company_contacts SET message_draft = ? WHERE id = ?",
+                ("(skipped — already contacted via another channel, see unified_contacts)", c["id"]),
+            )
+            conn.commit()
+            continue
         message = draft_message(c["company"], {"name": c["name"], "title": c["title"]}, master_resume)
         conn.execute("UPDATE company_contacts SET message_draft = ? WHERE id = ?", (message, c["id"]))
         conn.commit()
+        record_contact(c.get("profile_url"), c["name"], c["company"], "company_outreach", "company_contacts", c["id"])
         n_drafted += 1
 
-    digest_sent = False
-    if n_drafted:
-        rows = conn.execute(
-            """SELECT * FROM company_contacts WHERE message_draft IS NOT NULL
-               AND send_status = 'draft' ORDER BY company, rank"""
-        ).fetchall()
-        if rows:
-            lines = [f"{len(rows)} proactive company outreach draft(s) awaiting your review — nothing sent.", ""]
-            for row in rows:
-                c = dict(row)
-                lines += [
-                    "-" * 70,
-                    f"Company: {c['company']}  |  Contact: {c['name']} ({c['title']})",
-                    f"Profile: {c['profile_url']}", "",
-                    c["message_draft"], "",
-                ]
-            body = "\n".join(lines)
-            gmail_address = os.environ.get("GMAIL_ADDRESS")
-            gmail_app_password = os.environ.get("GMAIL_APP_PASSWORD")
-            if gmail_address and gmail_app_password:
-                config = load_config()
-                subject = f"[Company Outreach] {len(rows)} draft(s) — {datetime.now():%Y-%m-%d}"
-                send_digest_email(subject, body, None, gmail_address, gmail_app_password, config["digest_email_to"])
-                digest_sent = True
-            else:
-                print("  GMAIL not configured — drafts generated but digest not sent")
-
     conn.close()
-    return results, n_drafted, digest_sent, errors
+    # No email sent here — the consolidated_digest stage builds one combined
+    # email across all 3 ways. company_contacts with a draft and
+    # send_status='draft' is itself the "pending" signal; that stage queries
+    # it directly rather than this function handing off in-memory content.
+    return results, n_drafted, errors
 
 
 if __name__ == "__main__":
     with prevent_sleep():
-        results, n_drafted, digest_sent, err = asyncio.run(run_company_outreach())
+        results, n_drafted, err = asyncio.run(run_company_outreach())
     if err:
         print(f"Company outreach ended with error (backoff triggered): {err}")
     else:
         print(f"Company outreach complete for {len(results)} companies, {n_drafted} message(s) drafted"
-              f"{', digest emailed' if digest_sent else ''}.")
+              " — queued for the next consolidated digest.")

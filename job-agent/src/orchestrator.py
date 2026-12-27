@@ -34,6 +34,10 @@ import contacts  # noqa: E402
 import outreach  # noqa: E402
 import digest  # noqa: E402
 import company_outreach  # noqa: E402
+import naukri_profile_touch  # noqa: E402
+import naukri_nvites  # noqa: E402
+import sqlite3  # noqa: E402
+from state import DB_PATH  # noqa: E402
 
 
 def jitter_sleep():
@@ -99,34 +103,108 @@ def run_contacts_stage():
 
 
 def run_outreach_digest_stage():
+    # No email sent here — content is built fresh by the consolidated_digest
+    # stage from the DB (jobs.status='tailored'), so nothing is lost if this
+    # stage's own process is interrupted before the final send.
     n_drafted = outreach.run_outreach_drafting()
-
-    digests = digest.build_all_digests()
-    gmail_address = os.environ.get("GMAIL_ADDRESS")
-    gmail_app_password = os.environ.get("GMAIL_APP_PASSWORD")
-    config = load_config()
-    n_sent = 0
-    for d in digests:
-        job = d["job"]
-        subject = f"[Job Digest] {job['title']} @ {job['company']}"
-        if gmail_address and gmail_app_password:
-            digest.send_digest_email(
-                subject, d["body"], d["resume_path"],
-                gmail_address, gmail_app_password, config["digest_email_to"],
-            )
-            digest.mark_digested(job["id"])
-            n_sent += 1
-        else:
-            print(f"  GMAIL not configured — digest built but not sent: {subject}")
-    return f"{n_drafted} messages drafted, {n_sent} digest emails sent"
+    return f"{n_drafted} messages drafted — queued for the next consolidated digest"
 
 
 def run_company_outreach_stage():
-    results, n_drafted, digest_sent, err = asyncio.run(company_outreach.run_company_outreach())
+    results, n_drafted, err = asyncio.run(company_outreach.run_company_outreach())
     if err:
         raise RuntimeError(f"company outreach errored: {err}")
-    return (f"{len(results)} target companies attempted, {n_drafted} message(s) drafted"
-            f"{', digest emailed' if digest_sent else ''}")
+    return f"{len(results)} target companies attempted, {n_drafted} message(s) drafted"
+
+
+def run_naukri_profile_touch_stage():
+    summary, err = asyncio.run(naukri_profile_touch.run_profile_touch())
+    if err:
+        raise RuntimeError(f"profile touch errored: {err}")
+    return summary
+
+
+def run_naukri_nvites_stage():
+    report, err = asyncio.run(naukri_nvites.run_nvite_review())
+    if err:
+        raise RuntimeError(f"nvite review errored: {err}")
+    return "nvite report queued for the next consolidated digest" if report else "no nvites to report"
+
+
+def run_consolidated_digest_stage():
+    """One email across all 3 ways, instead of a separate send per source —
+    per explicit user decision. Builds fresh from the DB each time, so a
+    stage that ran on an earlier, interrupted invocation still gets picked
+    up here rather than silently lost."""
+    gmail_address = os.environ.get("GMAIL_ADDRESS")
+    gmail_app_password = os.environ.get("GMAIL_APP_PASSWORD")
+    if not (gmail_address and gmail_app_password):
+        return "GMAIL not configured — digest built but not sent"
+
+    sections = []
+    resume_paths = []
+
+    job_digests = digest.build_all_digests()
+    if job_digests:
+        sections.append(f"=== WAY 2: JOB DIGEST ({len(job_digests)} job(s)) ===\n")
+        for d in job_digests:
+            job = d["job"]
+            sections.append(f"--- {job['title']} @ {job['company']} ---\n{d['body']}")
+            if d["resume_path"]:
+                resume_paths.append(d["resume_path"])
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    company_rows = conn.execute(
+        """SELECT * FROM company_contacts WHERE message_draft IS NOT NULL
+           AND send_status = 'draft' ORDER BY company, rank"""
+    ).fetchall()
+    if company_rows:
+        lines = [f"=== WAY 1: PROACTIVE COMPANY OUTREACH ({len(company_rows)} draft(s)) ===\n"]
+        for row in company_rows:
+            c = dict(row)
+            lines += [
+                "-" * 70,
+                f"Company: {c['company']}  |  Contact: {c['name']} ({c['title']})",
+                f"Profile: {c['profile_url']}", "",
+                c["message_draft"], "",
+            ]
+        sections.append("\n".join(lines))
+
+    nvite_rows = conn.execute(
+        "SELECT id, content FROM pending_digest_items WHERE section = 'naukri_nvites' AND sent = 0"
+    ).fetchall()
+    if nvite_rows:
+        sections.append("=== WAY 3: NAUKRI NVITES ===\n" + "\n\n".join(r["content"] for r in nvite_rows))
+
+    if not sections:
+        conn.close()
+        return "nothing pending — no digest sent"
+
+    subject = f"[Job Agent Digest] {len(job_digests)} job(s), {len(company_rows)} company contact(s)"
+    body = "\n\n\n".join(sections)
+    digest.send_digest_email(subject, body, resume_paths, gmail_address, gmail_app_password, load_config()["digest_email_to"])
+
+    for d in job_digests:
+        digest.mark_digested(d["job"]["id"])
+    if company_rows:
+        conn.execute(
+            "UPDATE company_contacts SET send_status = 'sent' WHERE id IN ({})".format(
+                ",".join(str(dict(r)["id"]) for r in company_rows)
+            )
+        )
+        conn.commit()
+    if nvite_rows:
+        conn.execute(
+            "UPDATE pending_digest_items SET sent = 1 WHERE id IN ({})".format(
+                ",".join(str(r["id"]) for r in nvite_rows)
+            )
+        )
+        conn.commit()
+    conn.close()
+
+    return (f"sent: {len(job_digests)} job(s), {len(company_rows)} company contact(s), "
+            f"{len(nvite_rows)} nvite report(s)")
 
 
 STAGE_RUNNERS = {
@@ -136,6 +214,9 @@ STAGE_RUNNERS = {
     "contacts": run_contacts_stage,
     "outreach_digest": run_outreach_digest_stage,
     "company_outreach": run_company_outreach_stage,
+    "naukri_profile_touch": run_naukri_profile_touch_stage,
+    "naukri_nvites": run_naukri_nvites_stage,
+    "consolidated_digest": run_consolidated_digest_stage,
 }
 
 

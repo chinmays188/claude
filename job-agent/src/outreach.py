@@ -7,6 +7,7 @@ import llm_client
 from contacts import classify_contact
 from state import DB_PATH, ROOT
 from tailoring import load_master_resume
+from unified_contacts import already_contacted, record_contact
 
 load_dotenv(ROOT / "config" / ".env", override=True)
 
@@ -87,11 +88,22 @@ def run_outreach_drafting():
     drafted = 0
     for row in contacts:
         c = dict(row)
+        if already_contacted(c.get("profile_url")):
+            # Already reached out to this exact LinkedIn profile through
+            # some other channel (e.g. company_outreach) — skip drafting a
+            # second message to the same real person.
+            conn.execute(
+                "UPDATE contacts SET message_draft = ? WHERE id = ?",
+                ("(skipped — already contacted via another channel, see unified_contacts)", c["id"]),
+            )
+            conn.commit()
+            continue
         job = {"title": c["job_title"], "company": c["job_company"], "jd_text": c["job_jd_text"]}
         contact = {"name": c["name"], "title": c["title"]}
         message = draft_message(job, contact, master_resume)
         conn.execute("UPDATE contacts SET message_draft = ? WHERE id = ?", (message, c["id"]))
         conn.commit()
+        record_contact(c.get("profile_url"), c["name"], c["job_company"], "job_outreach", "contacts", c["id"])
         drafted += 1
 
     conn.close()

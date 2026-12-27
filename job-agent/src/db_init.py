@@ -57,6 +57,30 @@ CREATE TABLE IF NOT EXISTS company_contacts (
         CHECK (send_status IN ('draft', 'approved', 'sent'))
 );
 
+CREATE TABLE IF NOT EXISTS unified_contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    identity_key TEXT NOT NULL UNIQUE,
+    name TEXT,
+    company TEXT,
+    source TEXT NOT NULL
+        CHECK (source IN ('job_outreach', 'company_outreach', 'naukri_nvite')),
+    source_table TEXT,
+    source_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'draft'
+        CHECK (status IN ('draft', 'approved', 'sent', 'replied', 'interview', 'rejected', 'hired')),
+    first_contacted_at TEXT NOT NULL,
+    last_contacted_at TEXT NOT NULL,
+    notes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pending_digest_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    section TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    sent INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS run_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp TEXT NOT NULL,
@@ -70,7 +94,7 @@ CREATE TABLE IF NOT EXISTS stage_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL,
     stage TEXT NOT NULL
-        CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach')),
+        CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'consolidated_digest')),
     status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'running', 'completed', 'failed', 'skipped')),
     started_at TEXT,
@@ -83,6 +107,7 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_contacts_job_id ON contacts(job_id);
 CREATE INDEX IF NOT EXISTS idx_stage_runs_run_id ON stage_runs(run_id);
 CREATE INDEX IF NOT EXISTS idx_company_contacts_company ON company_contacts(company);
+CREATE INDEX IF NOT EXISTS idx_unified_contacts_identity ON unified_contacts(identity_key);
 """
 
 
@@ -243,7 +268,7 @@ def migrate_stage_runs_table(conn):
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='stage_runs'"
     ).fetchone()
-    if row and "company_outreach" not in (row[0] or ""):
+    if row and "consolidated_digest" not in (row[0] or ""):
         conn.executescript("""
             ALTER TABLE stage_runs RENAME TO stage_runs_old;
 
@@ -251,7 +276,7 @@ def migrate_stage_runs_table(conn):
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 run_id TEXT NOT NULL,
                 stage TEXT NOT NULL
-                    CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach')),
+                    CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'consolidated_digest')),
                 status TEXT NOT NULL DEFAULT 'pending'
                     CHECK (status IN ('pending', 'running', 'completed', 'failed', 'skipped')),
                 started_at TEXT,
@@ -268,7 +293,7 @@ def migrate_stage_runs_table(conn):
             CREATE INDEX IF NOT EXISTS idx_stage_runs_run_id ON stage_runs(run_id);
         """)
         conn.commit()
-        print("Migrated stage_runs table: widened stage CHECK to include 'company_outreach'")
+        print("Migrated stage_runs table: widened stage CHECK to include 'naukri_profile_touch', 'naukri_nvites', 'consolidated_digest'")
 
 
 def migrate_run_log_table(conn):

@@ -144,7 +144,8 @@ def preflight(source="linkedin"):
     return remaining
 
 
-STAGES = ["discovery", "scoring", "tailoring", "contacts", "outreach_digest", "company_outreach"]
+STAGES = ["discovery", "scoring", "tailoring", "contacts", "outreach_digest", "company_outreach",
+          "naukri_profile_touch", "naukri_nvites", "consolidated_digest"]
 
 
 def new_run_id():
