@@ -145,16 +145,26 @@ def _h(text):
     return _html_mod.escape(str(text or "")).replace("\n", "<br>")
 
 
-_CARD_STYLE = "background:#f7f7f9;border-radius:8px;padding:14px 16px;margin:10px 0;"
+_CARD_STYLE = ("background:#ffffff;border:1px solid #e3e3ea;border-radius:10px;"
+               "padding:16px 18px;margin:12px 0;box-shadow:0 1px 2px rgba(0,0,0,0.04);")
+_STEP_LABEL_STYLE = ("display:inline-block;font-size:11px;font-weight:700;letter-spacing:.03em;"
+                     "text-transform:uppercase;color:#fff;border-radius:4px;padding:2px 8px;margin-bottom:6px;")
 _SECTION_COLORS = {"way1": "#2e7d32", "way2": "#1565c0", "way3": "#e65100", "msgs": "#6a1b9a"}
 
 
-def _html_section(title, color, inner_html):
+def _html_section(title, color, count, inner_html):
     return (
-        f'<div style="border-left:4px solid {color};padding-left:14px;margin:24px 0;">'
-        f'<h2 style="margin:0 0 8px;font-size:16px;color:{color};">{_h(title)}</h2>'
+        f'<div style="margin:28px 0;">'
+        f'<div style="display:flex;align-items:center;gap:10px;border-bottom:2px solid {color};padding-bottom:8px;margin-bottom:4px;">'
+        f'<h2 style="margin:0;font-size:16px;color:{color};">{_h(title)}</h2>'
+        f'<span style="background:{color};color:#fff;font-size:11px;font-weight:700;border-radius:999px;padding:2px 9px;">{count}</span>'
+        f'</div>'
         f'{inner_html}</div>'
     )
+
+
+def _step_label(text, color):
+    return f'<span style="{_STEP_LABEL_STYLE}background:{color};">{_h(text)}</span>'
 
 
 def run_consolidated_digest_stage():
@@ -180,16 +190,25 @@ def run_consolidated_digest_stage():
             sections.append(f"--- {job['title']} @ {job['company']} ---\n{d['body']}")
             if d["resume_path"]:
                 resume_paths.append(d["resume_path"])
+            # d["body"]'s first paragraph (title/posting/score/reason) duplicates
+            # what the card header already shows — only render what follows it
+            # (contacts and outreach drafts) to avoid repeating the same text twice.
+            _, _, contacts_part = d["body"].partition("\n\n")
             job_cards.append(
                 f'<div style="{_CARD_STYLE}">'
-                f'<strong>{_h(job["title"])}</strong> @ {_h(job["company"])} ({_h(job["location"])})<br>'
-                f'<a href="{_h(job["job_url"])}">Job posting</a> · Relevance: {job["relevance_score"]:.2f}<br>'
-                f'<span style="color:#555;font-size:13px;">{_h(job["relevance_reason"] or "")}</span>'
-                f'<div style="margin-top:8px;white-space:pre-wrap;font-size:13px;">{_h(d["body"])}</div>'
+                f'<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;">'
+                f'<div><strong style="font-size:15px;">{_h(job["title"])}</strong>'
+                f'<div style="color:#555;font-size:13px;">{_h(job["company"])} &middot; {_h(job["location"])}</div></div>'
+                f'<span style="background:#eef4fc;color:{_SECTION_COLORS["way2"]};font-size:12px;font-weight:700;'
+                f'border-radius:999px;padding:2px 10px;white-space:nowrap;">Relevance {job["relevance_score"]:.2f}</span>'
+                f'</div>'
+                f'<div style="margin-top:6px;"><a href="{_h(job["job_url"])}" style="font-size:13px;">View job posting &rarr;</a></div>'
+                f'<div style="color:#555;font-size:13px;margin-top:6px;font-style:italic;">{_h(job["relevance_reason"] or "")}</div>'
+                f'<div style="margin-top:10px;padding-top:10px;border-top:1px solid #eee;white-space:pre-wrap;font-size:13px;">{_h(contacts_part)}</div>'
                 f'</div>'
             )
         html_sections.append(_html_section(
-            f"Way 2 — Job Digest ({len(job_digests)})", _SECTION_COLORS["way2"], "".join(job_cards)))
+            "Way 2 — Job Digest", _SECTION_COLORS["way2"], len(job_digests), "".join(job_cards)))
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -212,17 +231,20 @@ def run_consolidated_digest_stage():
             ]
             contact_cards.append(
                 f'<div style="{_CARD_STYLE}">'
-                f'<strong>{_h(c["company"])}</strong> — {_h(c["name"])} ({_h(c["title"])})<br>'
-                f'<a href="{_h(c["profile_url"])}">Profile</a>'
-                f'<div style="margin-top:8px;font-size:13px;"><strong>Step 1 — connection note (send first):</strong>'
-                f'<div style="white-space:pre-wrap;">{_h(c.get("connection_note") or "n/a")}</div></div>'
-                f'<div style="margin-top:8px;font-size:13px;"><strong>Step 2 — message draft (after they accept):</strong>'
-                f'<div style="white-space:pre-wrap;">{_h(c["message_draft"])}</div></div>'
+                f'<strong style="font-size:15px;">{_h(c["company"])}</strong>'
+                f'<div style="color:#555;font-size:13px;">{_h(c["name"])} &middot; {_h(c["title"])}</div>'
+                f'<div style="margin-top:2px;"><a href="{_h(c["profile_url"])}" style="font-size:13px;">View profile &rarr;</a></div>'
+                f'<div style="margin-top:10px;padding-top:10px;border-top:1px solid #eee;">'
+                f'{_step_label("Step 1 · send first", _SECTION_COLORS["way1"])}'
+                f'<div style="font-size:13px;white-space:pre-wrap;">{_h(c.get("connection_note") or "n/a")}</div></div>'
+                f'<div style="margin-top:10px;">'
+                f'{_step_label("Step 2 · after they accept", "#777")}'
+                f'<div style="font-size:13px;white-space:pre-wrap;">{_h(c["message_draft"])}</div></div>'
                 f'</div>'
             )
         sections.append("\n".join(lines))
         html_sections.append(_html_section(
-            f"Way 1 — Proactive Company Outreach ({len(company_rows)})", _SECTION_COLORS["way1"], "".join(contact_cards)))
+            "Way 1 — Proactive Company Outreach", _SECTION_COLORS["way1"], len(company_rows), "".join(contact_cards)))
 
     nvite_rows = conn.execute(
         "SELECT id, content FROM pending_digest_items WHERE section = 'naukri_nvites' AND sent = 0"
@@ -230,8 +252,8 @@ def run_consolidated_digest_stage():
     if nvite_rows:
         sections.append("=== WAY 3: NAUKRI NVITES ===\n" + "\n\n".join(r["content"] for r in nvite_rows))
         html_sections.append(_html_section(
-            "Way 3 — Naukri NVites", _SECTION_COLORS["way3"],
-            "".join(f'<div style="{_CARD_STYLE}">{_h(r["content"])}</div>' for r in nvite_rows)))
+            "Way 3 — Naukri NVites", _SECTION_COLORS["way3"], len(nvite_rows),
+            "".join(f'<div style="{_CARD_STYLE}font-size:13px;white-space:pre-wrap;">{_h(r["content"])}</div>' for r in nvite_rows)))
 
     message_rows = conn.execute(
         "SELECT id, content FROM pending_digest_items WHERE section = 'linkedin_messages' AND sent = 0"
@@ -239,8 +261,8 @@ def run_consolidated_digest_stage():
     if message_rows:
         sections.append("=== LINKEDIN MESSAGES ===\n" + "\n\n".join(r["content"] for r in message_rows))
         html_sections.append(_html_section(
-            "LinkedIn Messages", _SECTION_COLORS["msgs"],
-            "".join(f'<div style="{_CARD_STYLE}">{_h(r["content"])}</div>' for r in message_rows)))
+            "LinkedIn Messages", _SECTION_COLORS["msgs"], len(message_rows),
+            "".join(f'<div style="{_CARD_STYLE}font-size:13px;white-space:pre-wrap;">{_h(r["content"])}</div>' for r in message_rows)))
 
     if not sections:
         conn.close()
@@ -249,19 +271,30 @@ def run_consolidated_digest_stage():
     subject = f"[Job Agent Digest] {len(job_digests)} job(s), {len(company_rows)} company contact(s)"
     body = "\n\n\n".join(sections)
 
+    def _stat_pill(n, label):
+        return (f'<div style="text-align:center;flex:1;min-width:70px;">'
+                f'<div style="font-size:20px;font-weight:700;">{n}</div>'
+                f'<div style="font-size:11px;color:#666;text-transform:uppercase;letter-spacing:.03em;">{_h(label)}</div>'
+                f'</div>')
+
     summary_html = (
-        f'<div style="background:#eef1f7;border-radius:8px;padding:14px 18px;margin-bottom:18px;font-size:14px;">'
-        f'<strong>Today\'s summary:</strong> {len(job_digests)} job(s) tailored &middot; '
-        f'{len(company_rows)} company outreach draft(s) &middot; {len(nvite_rows)} Naukri NVite report(s) &middot; '
-        f'{len(message_rows)} LinkedIn message(s) &mdash; nothing below is sent until you approve it.'
-        f'</div>'
+        '<div style="background:#f3f5fa;border-radius:10px;padding:16px 18px;margin-bottom:22px;">'
+        f'<div style="display:flex;flex-wrap:wrap;gap:8px;">'
+        f'{_stat_pill(len(job_digests), "jobs tailored")}'
+        f'{_stat_pill(len(company_rows), "company drafts")}'
+        f'{_stat_pill(len(nvite_rows), "nvite reports")}'
+        f'{_stat_pill(len(message_rows), "linkedin replies")}'
+        '</div>'
+        '<div style="font-size:12px;color:#666;text-align:center;margin-top:10px;border-top:1px solid #e0e3eb;padding-top:8px;">'
+        'Nothing below is sent until you approve it.</div>'
+        '</div>'
     )
     html_body = (
         '<div style="font-family:-apple-system,Helvetica,Arial,sans-serif;max-width:680px;'
-        'margin:0 auto;color:#1a1a1a;">'
-        '<div style="background:#1a1a2e;color:#fff;padding:18px 22px;border-radius:8px 8px 0 0;">'
+        'margin:0 auto;color:#1a1a1a;background:#ffffff;">'
+        '<div style="background:#1a1a2e;color:#fff;padding:20px 22px;border-radius:10px 10px 0 0;">'
         '<h1 style="margin:0;font-size:18px;">Job Agent — Daily Digest</h1></div>'
-        f'<div style="padding:18px 4px;">{summary_html}{"".join(html_sections)}</div>'
+        f'<div style="padding:20px 16px;">{summary_html}{"".join(html_sections)}</div>'
         '</div>'
     )
 
