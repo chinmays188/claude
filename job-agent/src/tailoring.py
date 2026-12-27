@@ -9,7 +9,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
 from reportlab.lib.enums import TA_CENTER
-from reportlab.lib.colors import HexColor, white
+from reportlab.lib.colors import HexColor
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
@@ -24,25 +24,40 @@ load_dotenv(ROOT / "config" / ".env", override=True)
 MASTER_RESUME_PATH = ROOT / "resume" / "master_resume.json"
 OUTPUT_DIR = ROOT / "resume" / "tailored"
 
-# The prompt asks the LLM to keep experience/passion-project bullets to
-# roughly 110-120 chars so they render on one line, but that instruction is
-# not reliably followed (observed a 226-char bullet left untouched in one
-# run). BULLET_CHAR_LIMIT is enforced afterward in code — any bullet still
-# over this is sent back for a targeted re-tighten rather than trusting the
-# model to have complied the first time.
-BULLET_CHAR_LIMIT = 130
+# The usable bullet width (content area minus the bullet marker, at the
+# resume's actual font/size) comfortably fits ~140-145 characters before
+# wrapping — measured directly via reportlab's stringWidth, not guessed.
+# A real complaint caught this: the prompt previously told the model to
+# compress bullets to "110-120 chars", which left most lines 70-170pt short
+# of the right margin even though the master resume's own bullets commonly
+# run 115-180 chars. BULLET_CHAR_LIMIT is the hard backstop — any bullet
+# still over this after the main tailoring call is sent back for a
+# targeted re-tighten rather than trusting the model to have complied.
+BULLET_CHAR_LIMIT = 145
 
-# Base14 fonts (Helvetica) lack ₹ and other non-Latin-1 glyphs the resume
-# content may use. macOS's system Helvetica.ttc covers ₹ (Arial Unicode.ttf,
-# despite the name, predates the 2010 ₹ Unicode addition and does not).
-# Registering regular and bold as separate faces (subfontIndex 0/1 in the
-# .ttc) plus registerFontFamily is required for Paragraph's <b> tag to
-# actually switch faces — registering one face under both names silently
-# renders "bold" as unstyled regular text.
-# Falls back to Base14 Helvetica elsewhere — missing glyphs render as a
-# fallback box there, not a crash.
+# master_resume.pdf (the real uploaded resume) is set in Proxima Nova, a
+# commercial font we can't legally embed or download. Avenir Next — a
+# geometric humanist sans shipped with macOS — is the closest visual match
+# available locally (similar x-height and letterforms; confirmed by
+# rendering both and comparing), so it's the primary choice here. Falls
+# back to macOS's system Helvetica.ttc (covers ₹ and other non-Latin-1
+# glyphs Avenir Next lacks — Arial Unicode.ttf, despite the name, predates
+# the 2010 ₹ Unicode addition and does not), then Base14 Helvetica.
+# Registering regular/bold as separate faces (plus registerFontFamily) is
+# required for Paragraph's <b> tag to actually switch faces — registering
+# one face under both names silently renders "bold" as unstyled regular
+# text. Missing glyphs render as a fallback box, not a crash.
+_AVENIR_FONT_PATH = "/System/Library/Fonts/Avenir Next.ttc"
 _UNICODE_FONT_PATH = "/System/Library/Fonts/Helvetica.ttc"
-if Path(_UNICODE_FONT_PATH).exists():
+if Path(_AVENIR_FONT_PATH).exists():
+    pdfmetrics.registerFont(TTFont("ResumeFont", _AVENIR_FONT_PATH, subfontIndex=7))   # Avenir Next Regular
+    pdfmetrics.registerFont(TTFont("ResumeFont-Bold", _AVENIR_FONT_PATH, subfontIndex=0))  # Avenir Next Bold
+    pdfmetrics.registerFontFamily(
+        "ResumeFont", normal="ResumeFont", bold="ResumeFont-Bold",
+        italic="ResumeFont", boldItalic="ResumeFont-Bold",
+    )
+    _BASE_FONT, _BOLD_FONT = "ResumeFont", "ResumeFont-Bold"
+elif Path(_UNICODE_FONT_PATH).exists():
     pdfmetrics.registerFont(TTFont("ResumeFont", _UNICODE_FONT_PATH, subfontIndex=0))
     pdfmetrics.registerFont(TTFont("ResumeFont-Bold", _UNICODE_FONT_PATH, subfontIndex=1))
     pdfmetrics.registerFontFamily(
@@ -78,10 +93,15 @@ What real tailoring means here:
    keywords. Do not bold more than ~30% of a bullet's text, and do not treat bolding as a substitute
    for #1 and #2 above.
 
-Keep every bullet to roughly 110-120 characters (including any **bold** markup) so it renders on
-a single line — tighten wording, drop redundant qualifiers, but never cut a metric, number, or the
-core claim of the bullet. The per-role achievement line (an italic, non-bulleted recognition/award
-line, not every role has one) is the one exception and may run longer / wrap to two lines.
+Each bullet should read as a full single line — this resume's layout comfortably fits bullets up to
+roughly 135-145 characters (including any **bold** markup) before wrapping, so do NOT compress a
+bullet that's already a reasonable length just to make it shorter. Only tighten wording or drop
+redundant qualifiers when a bullet is actually longer than that (~145+ chars); never cut a metric,
+number, or the core claim to do so. A reframed bullet that's roughly the same length as its
+original is normal and expected, not a sign you under-edited it — reframing is about the words and
+emphasis, not about making every bullet shorter. The per-role achievement line (an italic,
+non-bulleted recognition/award line, not every role has one) is the one exception and may run
+longer / wrap to two lines.
 
 Each role's bullets are organized into groups — some have a sub-heading label (e.g. "Marketplace
 Operations & Strategy"), some don't (label is null, meaning those bullets sit directly under the
@@ -232,8 +252,11 @@ def enforce_bullet_length(tailored, diff_entries):
     return tailored
 
 
-_HEADER_GRAY = HexColor("#808080")
-_ROLE_ROW_GRAY = HexColor("#E8E8E8")
+# Matched directly against master_resume.pdf's own fill colors (measured via
+# pdfminer on its section-header and role-row rectangles: RGB 0.651 and
+# 0.851 respectively).
+_HEADER_GRAY = HexColor("#A6A6A6")
+_ROLE_ROW_GRAY = HexColor("#D9D9D9")
 
 _STYLES = getSampleStyleSheet()
 for _s in _STYLES.byName.values():
@@ -253,7 +276,7 @@ _CONTACT_STYLE = ParagraphStyle(
 )
 _SECTION_HEADING_STYLE = ParagraphStyle(
     "SectionHeading", parent=_STYLES["Normal"], fontName=_BOLD_FONT, fontSize=11.5,
-    textColor=white, leftIndent=4,
+    textColor=HexColor("#000000"), leftIndent=4,
 )
 _ROLE_TITLE_STYLE = ParagraphStyle(
     "RoleTitleStyle", parent=_STYLES["Normal"], fontName=_BOLD_FONT, fontSize=10.5,
@@ -370,7 +393,12 @@ def _build_story(master_resume, tailored, scale, spacer_scale, content_width):
     (bullet_style, body_style, section_style, role_title_style, role_date_style,
      achievement_style, group_label_style) = _build_styles(scale)
     contact = master_resume["contact"]
-    role_col_widths = [content_width - 2 * inch, 2 * inch]
+    # 2in was too narrow for the longest real date range ("(March 2022 -
+    # December 2022)" measures ~150pt at 10.5pt bold — wider than the ~134pt
+    # a 2in column leaves after cell padding) and wrapped onto a second line.
+    # 2.35in comfortably fits every date string in master_resume.json.
+    date_col_width = 2.35 * inch
+    role_col_widths = [content_width - date_col_width, date_col_width]
 
     def sp(base_pt):
         return Spacer(1, max(2, base_pt * spacer_scale))
