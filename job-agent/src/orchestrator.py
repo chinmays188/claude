@@ -33,6 +33,7 @@ import tailoring  # noqa: E402
 import contacts  # noqa: E402
 import outreach  # noqa: E402
 import digest  # noqa: E402
+import company_outreach  # noqa: E402
 
 
 def jitter_sleep():
@@ -120,12 +121,21 @@ def run_outreach_digest_stage():
     return f"{n_drafted} messages drafted, {n_sent} digest emails sent"
 
 
+def run_company_outreach_stage():
+    results, n_drafted, digest_sent, err = asyncio.run(company_outreach.run_company_outreach())
+    if err:
+        raise RuntimeError(f"company outreach errored: {err}")
+    return (f"{len(results)} target companies attempted, {n_drafted} message(s) drafted"
+            f"{', digest emailed' if digest_sent else ''}")
+
+
 STAGE_RUNNERS = {
     "discovery": run_discovery_stage,
     "scoring": run_scoring_stage,
     "tailoring": run_tailoring_stage,
     "contacts": run_contacts_stage,
     "outreach_digest": run_outreach_digest_stage,
+    "company_outreach": run_company_outreach_stage,
 }
 
 
@@ -133,7 +143,7 @@ def hand_off_to_stage(run_id, stage_name, stage_index):
     """Run one stage under a state-tracked handoff: mark running, execute,
     record completed/skipped/failed. Raises on failure so the planner can
     stop the chain."""
-    print(f"Stage {stage_index}/5: {stage_name}")
+    print(f"Stage {stage_index}/{len(STAGES)}: {stage_name}")
     stage_run_id = start_stage(run_id, stage_name)
     try:
         summary = STAGE_RUNNERS[stage_name]()

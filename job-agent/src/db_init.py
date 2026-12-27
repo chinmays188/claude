@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS stage_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL,
     stage TEXT NOT NULL
-        CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest')),
+        CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach')),
     status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'running', 'completed', 'failed', 'skipped')),
     started_at TEXT,
@@ -237,6 +237,40 @@ def migrate_jobs_table(conn):
         print("Migrated jobs table: added source (backfilled existing rows as 'linkedin')")
 
 
+def migrate_stage_runs_table(conn):
+    """SQLite can't widen a CHECK constraint in place — rebuild-and-copy,
+    same pattern as migrate_jobs_table."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='stage_runs'"
+    ).fetchone()
+    if row and "company_outreach" not in (row[0] or ""):
+        conn.executescript("""
+            ALTER TABLE stage_runs RENAME TO stage_runs_old;
+
+            CREATE TABLE stage_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                stage TEXT NOT NULL
+                    CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach')),
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'running', 'completed', 'failed', 'skipped')),
+                started_at TEXT,
+                finished_at TEXT,
+                result_summary TEXT,
+                error TEXT
+            );
+
+            INSERT INTO stage_runs (id, run_id, stage, status, started_at, finished_at, result_summary, error)
+            SELECT id, run_id, stage, status, started_at, finished_at, result_summary, error
+            FROM stage_runs_old;
+
+            DROP TABLE stage_runs_old;
+            CREATE INDEX IF NOT EXISTS idx_stage_runs_run_id ON stage_runs(run_id);
+        """)
+        conn.commit()
+        print("Migrated stage_runs table: widened stage CHECK to include 'company_outreach'")
+
+
 def migrate_run_log_table(conn):
     cols = [row[1] for row in conn.execute("PRAGMA table_info(run_log)").fetchall()]
     if "source" not in cols:
@@ -251,6 +285,7 @@ def init_db():
     conn.executescript(SCHEMA)
     conn.commit()
     migrate_jobs_table(conn)
+    migrate_stage_runs_table(conn)
     migrate_run_log_table(conn)
     conn.close()
     print(f"DB initialized at {DB_PATH}")

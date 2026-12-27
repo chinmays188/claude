@@ -170,6 +170,17 @@ def parse_employees_from_widget(employees_result):
     text = employees_result.get("sections", {}).get("employees", "")
     titles = parse_employee_titles(text)
 
+    if len(person_refs) != len(titles):
+        # The two lists are parsed independently and paired purely by
+        # position — if one parse misses an entry (common: a layout quirk
+        # drops one title), every pairing after that point silently shifts,
+        # attaching a real person's name to someone else's title/company.
+        # Observed 2026-12-27: an unrelated "Music Director & Producer"
+        # title attached to a company-employee search result this way.
+        # Safer to distrust the whole batch and let the caller fall back
+        # to search_people than ship a misaligned pair.
+        return []
+
     people = []
     for ref, title in zip(person_refs, titles):
         if not is_valid_title(title, ref.get("text", "")):
