@@ -22,20 +22,34 @@ TONE_BY_CATEGORY = {
 # No job description to anchor this message against — this is proactive
 # outreach to a target company with no specific posting, so the ask is
 # direct per the user's explicit choice: introduce yourself, ask about
-# PM openings/referral, rather than a softer informational opener.
+# PM openings/referral, rather than a softer informational opener. The
+# "why you specifically" has to come from somewhere real, not be invented —
+# company_about (the company's own LinkedIn About text) grounds that.
 DIRECT_OUTREACH_PROMPT = """Draft a LinkedIn DM from the candidate to this contact at {company}, a company
 the candidate specifically wants to work at — there is no job posting to anchor this message against.
 Tone: {tone}
 
+The core of this message must be a SPECIFIC, CREDIBLE reason this candidate would help {company} —
+not a generic "I'd love to work here." Ground this in company_about below: pick one real thing it
+says about the company's business, scale, or focus, and connect it to ONE concrete piece of the
+candidate's own experience that's genuinely relevant (a system they built, a metric they moved).
+If company_about doesn't give you enough to make a real connection, say something narrower and
+true rather than inventing a "challenge" the company may not actually have — a vague but honest
+link beats a specific but fabricated one.
+
 Hard requirements:
 - No more than {max_words} words. Be direct, no filler or generic flattery.
-- Introduce the candidate briefly (1 sentence) using their real background below.
+- Lead with the specific company-grounded connection above, not a generic self-introduction.
 - Directly ask whether {company} has open Product Manager roles, or if they could refer/point to the
   right person — this is the point of the message, not a soft opener.
-- Do not invent experience or metrics not present in the candidate's resume.
+- Do not invent experience or metrics not present in the candidate's resume. Do not invent facts
+  about the company beyond what company_about actually says.
 - Include the candidate's portfolio link ({portfolio_url}) once, naturally — e.g. in the sign-off.
 
 Company: {company}
+Company's own About text (LinkedIn, use this to ground the message — do not go beyond it):
+{company_about}
+
 Contact: {contact_name}, {contact_title}
 
 Candidate name: {candidate_name}
@@ -61,13 +75,14 @@ def already_attempted(conn, company):
     return row is not None
 
 
-def mark_attempted(conn, company, status):
+def mark_attempted(conn, company, status, about_excerpt=""):
     conn.execute(
-        """INSERT INTO company_outreach_log (company, attempted_at, contact_search_status)
-           VALUES (?, ?, ?)
+        """INSERT INTO company_outreach_log (company, attempted_at, contact_search_status, about_excerpt)
+           VALUES (?, ?, ?, ?)
            ON CONFLICT(company) DO UPDATE SET attempted_at = excluded.attempted_at,
-               contact_search_status = excluded.contact_search_status""",
-        (company, datetime.now().isoformat(), status),
+               contact_search_status = excluded.contact_search_status,
+               about_excerpt = excluded.about_excerpt""",
+        (company, datetime.now().isoformat(), status, about_excerpt),
     )
     conn.commit()
 
@@ -81,7 +96,7 @@ def insert_company_contact(conn, company, contact, rank):
     conn.commit()
 
 
-def draft_message(company, contact, master_resume):
+def draft_message(company, contact, master_resume, company_about=""):
     category = classify_contact(contact["title"])
     tone = TONE_BY_CATEGORY.get(category, TONE_BY_CATEGORY["other"])
     resume_summary = {
@@ -95,6 +110,7 @@ def draft_message(company, contact, master_resume):
     }
     prompt = DIRECT_OUTREACH_PROMPT.format(
         tone=tone, max_words=250, company=company,
+        company_about=company_about or "(not available — keep the connection narrower/more general)",
         contact_name=contact["name"], contact_title=contact["title"],
         candidate_name=master_resume["name"], resume_json=json.dumps(resume_summary),
         portfolio_url=master_resume["contact"]["portfolio_url"],
@@ -133,7 +149,7 @@ async def run_company_outreach():
                 if client.calls_made >= remaining_budget:
                     break
                 synthetic_job = {"company": company}
-                people, status, reason = await find_company_contacts(client, synthetic_job, remaining_budget)
+                people, status, reason, about_excerpt = await find_company_contacts(client, synthetic_job, remaining_budget)
                 ranked = rank_contacts(people, priority_order, max_contacts)
                 if status == "found" and not ranked:
                     status, reason = "no_contacts_found", "contacts were found but none matched a priority title category"
@@ -143,7 +159,7 @@ async def run_company_outreach():
                         break
                     insert_company_contact(conn, company, person, i)
 
-                mark_attempted(conn, company, status)
+                mark_attempted(conn, company, status, about_excerpt)
                 results.append((company, len(ranked), status, reason))
             calls_made = client.calls_made
         clear_backoff()
@@ -169,7 +185,11 @@ async def run_company_outreach():
             )
             conn.commit()
             continue
-        message = draft_message(c["company"], {"name": c["name"], "title": c["title"]}, master_resume)
+        about_row = conn.execute(
+            "SELECT about_excerpt FROM company_outreach_log WHERE company = ?", (c["company"],)
+        ).fetchone()
+        company_about = about_row[0] if about_row else ""
+        message = draft_message(c["company"], {"name": c["name"], "title": c["title"]}, master_resume, company_about)
         conn.execute("UPDATE company_contacts SET message_draft = ? WHERE id = ?", (message, c["id"]))
         conn.commit()
         record_contact(c.get("profile_url"), c["name"], c["company"], "company_outreach", "company_contacts", c["id"])

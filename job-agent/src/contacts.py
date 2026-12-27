@@ -236,41 +236,54 @@ def parse_people_from_search(search_result):
     return people
 
 
+def _about_excerpt(profile_result):
+    """A short, real excerpt of the company's own About text — grounds
+    outreach drafts in what the company actually says about itself
+    instead of letting the LLM fabricate generic "challenges"."""
+    if not isinstance(profile_result, dict):
+        return ""
+    about = profile_result.get("sections", {}).get("about", "")
+    return about[:1500]
+
+
 async def find_company_contacts(client, job, remaining_budget):
     """Resolve + verify the company, then try the People-you-may-know widget
     first (cheap) and fall back to search_people (broader coverage, needs
     the company URN) if the widget returns nothing.
 
-    Returns (people, status, reason) — status matches jobs.contact_search_status
-    so the caller can persist why a job had no contacts, not just that it did."""
+    Returns (people, status, reason, about_excerpt) — status matches
+    jobs.contact_search_status so the caller can persist why a job had no
+    contacts, not just that it did. about_excerpt is "" whenever we never
+    got far enough to fetch the company's profile."""
     search_result = await client.search_companies(keywords=job["company"])
     slug = resolve_company_slug(search_result)
     if not slug:
-        return [], "company_unverified", f"could not find a LinkedIn company page for '{job['company']}'"
+        return [], "company_unverified", f"could not find a LinkedIn company page for '{job['company']}'", ""
     if client.calls_made >= remaining_budget:
-        return [], "company_unverified", "daily MCP call budget exhausted before company could be verified"
+        return [], "company_unverified", "daily MCP call budget exhausted before company could be verified", ""
 
     profile_result = await client.get_company_profile(company_name=slug)
+    about_excerpt = _about_excerpt(profile_result)
     verified, urn = verify_company_and_get_urn(profile_result, job["company"])
     if not verified:
-        return [], "company_unverified", f"resolved company page did not match '{job['company']}'"
+        return [], "company_unverified", f"resolved company page did not match '{job['company']}'", about_excerpt
     if client.calls_made >= remaining_budget:
-        return [], "company_unverified", "daily MCP call budget exhausted before employees could be searched"
+        return [], "company_unverified", "daily MCP call budget exhausted before employees could be searched", about_excerpt
 
     employees_result = await client.get_company_employees(company_name=slug)
     people = parse_employees_from_widget(employees_result)
     if people:
-        return people, "found", ""
+        return people, "found", "", about_excerpt
     if not urn:
-        return [], "no_contacts_found", "no employees found via widget, and no company URN to search further"
+        return [], "no_contacts_found", "no employees found via widget, and no company URN to search further", about_excerpt
     if client.calls_made >= remaining_budget:
-        return [], "no_contacts_found", "no employees found via widget; budget exhausted before broader search"
+        return [], "no_contacts_found", "no employees found via widget; budget exhausted before broader search", about_excerpt
 
     search_people_result = await client.search_people(keywords="Product Manager", current_company=urn)
     people = parse_people_from_search(search_people_result)
     if people:
-        return people, "found", ""
-    return [], "no_contacts_found", "no matching employees found via widget or people search"
+        return people, "found", "", about_excerpt
+    return [], "no_contacts_found", "no matching employees found via widget or people search", about_excerpt
 
 
 async def run_contact_discovery():
@@ -304,7 +317,7 @@ async def run_contact_discovery():
                     break
                 job = dict(job)
 
-                people, status, reason = await find_company_contacts(client, job, remaining_budget)
+                people, status, reason, _about = await find_company_contacts(client, job, remaining_budget)
                 ranked = rank_contacts(people, priority_order, max_contacts)
                 if status == "found" and not ranked:
                     # Widget/search returned people but none survived ranking

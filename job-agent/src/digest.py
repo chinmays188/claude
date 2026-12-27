@@ -64,16 +64,20 @@ def build_all_digests():
     return digests
 
 
-def send_digest_email(subject, body, resume_paths, gmail_address, gmail_app_password, to_address):
+def send_digest_email(subject, body, resume_paths, gmail_address, gmail_app_password, to_address, html_body=None):
     """SMTP send — only call this once Gmail app-password is configured
     (config/.env). resume_paths: None, a single path (back-compat), or a
     list of paths — one consolidated digest can carry multiple tailored
-    resumes (one per job), unlike the old per-job send."""
+    resumes (one per job), unlike the old per-job send. html_body: optional
+    — when given, sends multipart/alternative (plain text fallback + HTML),
+    so the email renders with real formatting in clients that support it."""
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = gmail_address
     msg["To"] = to_address
     msg.set_content(body)
+    if html_body:
+        msg.add_alternative(html_body, subtype="html")
 
     if isinstance(resume_paths, (str, Path)):
         resume_paths = [resume_paths]

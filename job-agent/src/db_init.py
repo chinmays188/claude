@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS company_outreach_log (
     attempted_at TEXT NOT NULL,
     contact_search_status TEXT NOT NULL DEFAULT 'not_attempted'
         CHECK (contact_search_status IN
-            ('not_attempted', 'found', 'no_contacts_found', 'company_unverified'))
+            ('not_attempted', 'found', 'no_contacts_found', 'company_unverified')),
+    about_excerpt TEXT
 );
 
 CREATE TABLE IF NOT EXISTS company_contacts (
@@ -304,6 +305,14 @@ def migrate_run_log_table(conn):
         print("Migrated run_log table: added source (backfilled existing rows as 'linkedin')")
 
 
+def migrate_company_outreach_log_table(conn):
+    cols = [row[1] for row in conn.execute("PRAGMA table_info(company_outreach_log)").fetchall()]
+    if "about_excerpt" not in cols:
+        conn.execute("ALTER TABLE company_outreach_log ADD COLUMN about_excerpt TEXT")
+        conn.commit()
+        print("Migrated company_outreach_log table: added about_excerpt")
+
+
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
@@ -312,6 +321,7 @@ def init_db():
     migrate_jobs_table(conn)
     migrate_stage_runs_table(conn)
     migrate_run_log_table(conn)
+    migrate_company_outreach_log_table(conn)
     conn.close()
     print(f"DB initialized at {DB_PATH}")
 

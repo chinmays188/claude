@@ -139,6 +139,24 @@ def run_linkedin_messages_stage():
     return f"{len(sections)} conversation(s) drafted, queued for the next consolidated digest" if sections else "no messages to report"
 
 
+def _h(text):
+    """HTML-escape, preserving line breaks as <br>."""
+    import html as _html_mod
+    return _html_mod.escape(str(text or "")).replace("\n", "<br>")
+
+
+_CARD_STYLE = "background:#f7f7f9;border-radius:8px;padding:14px 16px;margin:10px 0;"
+_SECTION_COLORS = {"way1": "#2e7d32", "way2": "#1565c0", "way3": "#e65100", "msgs": "#6a1b9a"}
+
+
+def _html_section(title, color, inner_html):
+    return (
+        f'<div style="border-left:4px solid {color};padding-left:14px;margin:24px 0;">'
+        f'<h2 style="margin:0 0 8px;font-size:16px;color:{color};">{_h(title)}</h2>'
+        f'{inner_html}</div>'
+    )
+
+
 def run_consolidated_digest_stage():
     """One email across all 3 ways, instead of a separate send per source —
     per explicit user decision. Builds fresh from the DB each time, so a
@@ -149,17 +167,29 @@ def run_consolidated_digest_stage():
     if not (gmail_address and gmail_app_password):
         return "GMAIL not configured — digest built but not sent"
 
-    sections = []
+    sections = []       # plain-text fallback
+    html_sections = []  # real HTML
     resume_paths = []
 
     job_digests = digest.build_all_digests()
     if job_digests:
         sections.append(f"=== WAY 2: JOB DIGEST ({len(job_digests)} job(s)) ===\n")
+        job_cards = []
         for d in job_digests:
             job = d["job"]
             sections.append(f"--- {job['title']} @ {job['company']} ---\n{d['body']}")
             if d["resume_path"]:
                 resume_paths.append(d["resume_path"])
+            job_cards.append(
+                f'<div style="{_CARD_STYLE}">'
+                f'<strong>{_h(job["title"])}</strong> @ {_h(job["company"])} ({_h(job["location"])})<br>'
+                f'<a href="{_h(job["job_url"])}">Job posting</a> · Relevance: {job["relevance_score"]:.2f}<br>'
+                f'<span style="color:#555;font-size:13px;">{_h(job["relevance_reason"] or "")}</span>'
+                f'<div style="margin-top:8px;white-space:pre-wrap;font-size:13px;">{_h(d["body"])}</div>'
+                f'</div>'
+            )
+        html_sections.append(_html_section(
+            f"Way 2 — Job Digest ({len(job_digests)})", _SECTION_COLORS["way2"], "".join(job_cards)))
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -169,6 +199,7 @@ def run_consolidated_digest_stage():
     ).fetchall()
     if company_rows:
         lines = [f"=== WAY 1: PROACTIVE COMPANY OUTREACH ({len(company_rows)} draft(s)) ===\n"]
+        contact_cards = []
         for row in company_rows:
             c = dict(row)
             lines += [
@@ -177,19 +208,34 @@ def run_consolidated_digest_stage():
                 f"Profile: {c['profile_url']}", "",
                 c["message_draft"], "",
             ]
+            contact_cards.append(
+                f'<div style="{_CARD_STYLE}">'
+                f'<strong>{_h(c["company"])}</strong> — {_h(c["name"])} ({_h(c["title"])})<br>'
+                f'<a href="{_h(c["profile_url"])}">Profile</a>'
+                f'<div style="margin-top:8px;white-space:pre-wrap;font-size:13px;">{_h(c["message_draft"])}</div>'
+                f'</div>'
+            )
         sections.append("\n".join(lines))
+        html_sections.append(_html_section(
+            f"Way 1 — Proactive Company Outreach ({len(company_rows)})", _SECTION_COLORS["way1"], "".join(contact_cards)))
 
     nvite_rows = conn.execute(
         "SELECT id, content FROM pending_digest_items WHERE section = 'naukri_nvites' AND sent = 0"
     ).fetchall()
     if nvite_rows:
         sections.append("=== WAY 3: NAUKRI NVITES ===\n" + "\n\n".join(r["content"] for r in nvite_rows))
+        html_sections.append(_html_section(
+            "Way 3 — Naukri NVites", _SECTION_COLORS["way3"],
+            "".join(f'<div style="{_CARD_STYLE}">{_h(r["content"])}</div>' for r in nvite_rows)))
 
     message_rows = conn.execute(
         "SELECT id, content FROM pending_digest_items WHERE section = 'linkedin_messages' AND sent = 0"
     ).fetchall()
     if message_rows:
         sections.append("=== LINKEDIN MESSAGES ===\n" + "\n\n".join(r["content"] for r in message_rows))
+        html_sections.append(_html_section(
+            "LinkedIn Messages", _SECTION_COLORS["msgs"],
+            "".join(f'<div style="{_CARD_STYLE}">{_h(r["content"])}</div>' for r in message_rows)))
 
     if not sections:
         conn.close()
@@ -197,7 +243,25 @@ def run_consolidated_digest_stage():
 
     subject = f"[Job Agent Digest] {len(job_digests)} job(s), {len(company_rows)} company contact(s)"
     body = "\n\n\n".join(sections)
-    digest.send_digest_email(subject, body, resume_paths, gmail_address, gmail_app_password, load_config()["digest_email_to"])
+
+    summary_html = (
+        f'<div style="background:#eef1f7;border-radius:8px;padding:14px 18px;margin-bottom:18px;font-size:14px;">'
+        f'<strong>Today\'s summary:</strong> {len(job_digests)} job(s) tailored &middot; '
+        f'{len(company_rows)} company outreach draft(s) &middot; {len(nvite_rows)} Naukri NVite report(s) &middot; '
+        f'{len(message_rows)} LinkedIn message(s) &mdash; nothing below is sent until you approve it.'
+        f'</div>'
+    )
+    html_body = (
+        '<div style="font-family:-apple-system,Helvetica,Arial,sans-serif;max-width:680px;'
+        'margin:0 auto;color:#1a1a1a;">'
+        '<div style="background:#1a1a2e;color:#fff;padding:18px 22px;border-radius:8px 8px 0 0;">'
+        '<h1 style="margin:0;font-size:18px;">Job Agent — Daily Digest</h1></div>'
+        f'<div style="padding:18px 4px;">{summary_html}{"".join(html_sections)}</div>'
+        '</div>'
+    )
+
+    digest.send_digest_email(subject, body, resume_paths, gmail_address, gmail_app_password,
+                              load_config()["digest_email_to"], html_body=html_body)
 
     for d in job_digests:
         digest.mark_digested(d["job"]["id"])

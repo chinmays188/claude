@@ -53,16 +53,30 @@ if Path(_UNICODE_FONT_PATH).exists():
 else:
     _BASE_FONT, _BOLD_FONT = "Helvetica", "Helvetica-Bold"
 
-TAILOR_PROMPT = """You are tailoring a resume to a job description. You may REORDER bullets,
-select which optional bullets to include, and adjust emphasis/wording for keyword alignment.
-You must NEVER invent new facts, metrics, or experience not present in the source bullets.
-You may NOT add a bullet that doesn't already exist in the master resume — "added" below refers
-only to including an existing master-resume bullet that a prior tailoring pass might have cut,
-never to fabricating new content.
+TAILOR_PROMPT = """You are tailoring a resume to a specific job description. Your job is to make a
+reader who has this JD open conclude "this candidate's experience maps directly onto what we need" —
+not to produce a cosmetically different copy of the same resume. Bolding keywords and reordering
+bullets without rewriting their framing is NOT tailoring and will be treated as a failure.
 
-In each bullet, wrap the 1-3 most impactful phrases in **double asterisks** for bold emphasis —
-prioritize metrics/numbers (e.g. **₹88Cr**, **42%**) and skills relevant to the job description.
-Do not bold entire bullets or more than ~30% of a bullet's text.
+Hard constraints (never violate these):
+- NEVER invent new facts, metrics, or experience not present in the source bullets.
+- NEVER change a number, metric, or the core factual claim of a bullet.
+- You may NOT add a bullet that doesn't already exist in the master resume in some form.
+
+What real tailoring means here:
+1. REFRAME, don't just reorder. For each bullet you keep, rewrite its opening/framing so it
+   speaks to THIS job's actual priorities and domain — e.g. if the JD is about a specific industry,
+   user base, or problem (marketplace ops, fintech risk, D2C logistics, whatever it is), lead with
+   the angle of the candidate's work that's most transferable to that, not the angle that was most
+   natural for the original (travel/CX) context. The underlying fact stays true; the framing changes.
+2. CUT aggressively. For roles beyond the most recent/relevant one, you may drop bullets entirely
+   (not just reorder them) if they don't support this specific JD — a resume where every bullet
+   survives every tailoring pass unchanged is a sign nothing was actually tailored. Keep the
+   strongest 3-5 bullets per role for less-relevant roles rather than all of them.
+3. Bold emphasis is a finishing touch, applied AFTER real rewriting — wrap the 1-3 most impactful
+   phrases per bullet in **double asterisks**, prioritizing metrics/numbers and this JD's specific
+   keywords. Do not bold more than ~30% of a bullet's text, and do not treat bolding as a substitute
+   for #1 and #2 above.
 
 Keep every experience/passion-project bullet to roughly 110-120 characters (including any
 **bold** markup) so it renders on a single line — tighten wording, drop redundant qualifiers,
@@ -70,9 +84,11 @@ but never cut a metric, number, or the core claim of the bullet. Career summary 
 one exception and may run longer / wrap to two lines.
 
 For every bullet in the master resume's career_summary, experience[].bullets, and
-passion_projects, report in the diff what you did to it and why — whether you kept it verbatim,
-reworded/tightened it, only reordered or bolded parts of it, or left it out entirely. Always
-include a one-sentence reason tied to this specific job description.
+passion_projects, report in the diff what you did to it and why. The reason must say WHY this
+specific JD justifies the choice — "reframed to lead with marketplace ops since the JD is about
+a logistics platform, not CX" is a real reason; "reworded for clarity" is not. If a bullet's
+new_text is substantively identical to original_text, that is only acceptable when the bullet is
+already a near-perfect match for this JD as written — it should be the exception, not the norm.
 
 Job description:
 {jd_text}
@@ -82,10 +98,11 @@ Master resume (JSON, bullets tagged by skill/domain/impact_area):
 
 Return ONLY a JSON object with this shape:
 {{
-  "career_summary": [<selected/reordered summary bullet texts with **bold** spans, max 3>],
+  "career_summary": [<selected/reordered/reframed summary bullet texts with **bold** spans, max 3>],
   "experience": [
     {{"company": "...", "title": "...", "start_date": "...", "end_date": "...",
-      "bullets": [<selected/reordered bullet texts with **bold** spans, keep all bullets but reorder by relevance>]}}
+      "bullets": [<reframed bullet texts with **bold** spans, reordered by relevance — cut
+        weaker bullets from less-relevant roles rather than keeping every one>]}}
   ],
   "skills": {{
     "functional": [<most relevant skills from master resume's skills.functional, ordered by relevance, keep all that are relevant>],
@@ -98,7 +115,8 @@ Return ONLY a JSON object with this shape:
       "new_text": "<the bullet text exactly as it appears in career_summary/experience/passion_projects above,
         WITH its **bold** markup intact if it has any — null only if this bullet was left out entirely>",
       "section": "career_summary|experience|passion_projects",
-      "reason": "<one sentence tied to this job — why kept as-is / what changed and why / why left out>"}}
+      "reason": "<one sentence tied to THIS job's actual domain/priorities — why reframed this way,
+        why cut, or — rarely — why kept verbatim>"}}
   ]
 }}
 """
