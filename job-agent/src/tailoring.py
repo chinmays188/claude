@@ -4,7 +4,6 @@ import re
 import sqlite3
 from pathlib import Path
 
-import anthropic
 from dotenv import load_dotenv
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -17,11 +16,11 @@ from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable,
 )
 
+import llm_client
 from state import DB_PATH, ROOT
 
 load_dotenv(ROOT / "config" / ".env", override=True)
 
-MODEL = "claude-sonnet-5"
 MASTER_RESUME_PATH = ROOT / "resume" / "master_resume.json"
 OUTPUT_DIR = ROOT / "resume" / "tailored"
 
@@ -119,25 +118,20 @@ def strip_code_fence(text):
     return text.strip()
 
 
-def tailor_resume(client, jd_text, master_resume, max_retries=2):
+def tailor_resume(jd_text, master_resume, max_retries=2):
     """Includes the per-bullet diff in the same response as the tailored
-    content, so the output is larger than a plain tailoring call. Thinking
-    is explicitly disabled — with it on, claude-sonnet-5 was observed
-    consuming the entire max_tokens budget on thinking and returning zero
-    output tokens (stop_reason 'max_tokens', empty content) for this prompt.
-    Retries once more on an empty/truncated response as a fallback."""
+    content, so the output is larger than a plain tailoring call. Retries
+    once more on an empty/unparseable response as a fallback."""
     prompt = TAILOR_PROMPT.format(jd_text=jd_text[:4000], resume_json=json.dumps(master_resume))
     last_error = None
     for attempt in range(max_retries + 1):
-        response = client.messages.create(
-            model=MODEL,
-            max_tokens=12000,
-            thinking={"type": "disabled"},
-            messages=[{"role": "user", "content": prompt}],
-        )
-        text_block = next((b.text for b in response.content if hasattr(b, "text")), None)
-        if text_block is None:
-            last_error = "empty response (no text block)"
+        try:
+            text_block = llm_client.complete(prompt)
+        except RuntimeError as e:
+            last_error = str(e)
+            continue
+        if not text_block:
+            last_error = "empty response"
             continue
         try:
             return json.loads(strip_code_fence(text_block.strip()))
@@ -155,21 +149,18 @@ Bullet: {bullet}
 """
 
 
-def _tighten_bullet(client, bullet_text):
+def _tighten_bullet(bullet_text):
     prompt = _TIGHTEN_PROMPT.format(limit=BULLET_CHAR_LIMIT, bullet=bullet_text)
-    response = client.messages.create(
-        model=MODEL,
-        max_tokens=300,
-        thinking={"type": "disabled"},
-        messages=[{"role": "user", "content": prompt}],
-    )
-    text_block = next((b.text for b in response.content if hasattr(b, "text")), None)
-    if text_block is None:
+    try:
+        text_block = llm_client.complete(prompt)
+    except RuntimeError:
         return bullet_text  # give up gracefully — an over-length bullet beats losing content
+    if not text_block:
+        return bullet_text
     return text_block.strip().strip('"')
 
 
-def enforce_bullet_length(client, tailored, diff_entries):
+def enforce_bullet_length(tailored, diff_entries):
     """Re-prompts Claude for a shorter version of any experience/passion-
     project bullet still over BULLET_CHAR_LIMIT after the main tailoring
     call — the prompt's length guidance alone isn't reliably followed.
@@ -181,7 +172,7 @@ def enforce_bullet_length(client, tailored, diff_entries):
     def tighten_and_sync(bullet_text):
         if len(bullet_text) <= BULLET_CHAR_LIMIT:
             return bullet_text
-        tightened = _tighten_bullet(client, bullet_text)
+        tightened = _tighten_bullet(bullet_text)
         old_plain = markdown_bold_to_plain(bullet_text).strip()
         for entry in diff_entries:
             if entry.get("new_text") and markdown_bold_to_plain(entry["new_text"]).strip() == old_plain:
@@ -521,11 +512,6 @@ def generate_diffs():
     'tailor_pending_review' so a human can review the diff (emailed
     separately) before any PDF is built — approval happens via
     approve_and_render(), not automatically."""
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY not set — add it to config/.env")
-
-    client = anthropic.Anthropic(api_key=api_key)
     master_resume = load_master_resume()
 
     conn = sqlite3.connect(DB_PATH)
@@ -535,9 +521,9 @@ def generate_diffs():
     pending = []
     for row in rows:
         job = dict(row)
-        tailored = tailor_resume(client, job["jd_text"] or "", master_resume)
+        tailored = tailor_resume(job["jd_text"] or "", master_resume)
         diff_entries = tailored.pop("diff", [])
-        tailored = enforce_bullet_length(client, tailored, diff_entries)
+        tailored = enforce_bullet_length(tailored, diff_entries)
         conn.execute(
             "UPDATE jobs SET status = 'tailor_pending_review', tailoring_diff = ? WHERE id = ?",
             (json.dumps({"tailored": tailored, "diff": diff_entries}), job["id"]),

@@ -1,17 +1,15 @@
 import json
-import os
 import re
 import sqlite3
 
-import anthropic
 from dotenv import load_dotenv
 
+import llm_client
 from discovery import load_target_profile
 from state import DB_PATH, ROOT
 
 load_dotenv(ROOT / "config" / ".env", override=True)
 
-MODEL = "claude-sonnet-5"
 BATCH_SIZE = 8
 MAX_TOKENS_PER_JOB = 400  # budget for each job's {score, reason} in a batched response
 RELEVANCE_THRESHOLD = 0.6  # jobs must score at least this to move on to tailoring
@@ -96,7 +94,7 @@ def is_auto_included(profile, job):
     return any(re.search(pattern, haystack, re.IGNORECASE) for pattern in keywords)
 
 
-def score_batch(client, profile, jobs):
+def score_batch(profile, jobs):
     jobs_block = "\n".join(
         JOB_BLOCK_TEMPLATE.format(
             index=i, title=j["title"], company=j["company"],
@@ -105,17 +103,12 @@ def score_batch(client, profile, jobs):
         for i, j in enumerate(jobs)
     )
     prompt = SCORING_PROMPT.format(profile=json.dumps(profile), jobs_block=jobs_block)
-    response = client.messages.create(
-        model=MODEL,
-        max_tokens=MAX_TOKENS_PER_JOB * len(jobs),
-        messages=[{"role": "user", "content": prompt}],
-    )
-    text_block = next((b.text for b in response.content if hasattr(b, "text")), None)
-    if text_block is None:
-        # No text block at all (e.g. max_tokens exhausted by extended
-        # thinking before any output) — treat like any other unparseable
-        # response so it's retried, not crashed.
-        return {i: (None, True, "empty scorer response (no text block)") for i in range(len(jobs))}
+    try:
+        text_block = llm_client.complete(prompt)
+    except RuntimeError as e:
+        return {i: (None, True, f"scorer call failed: {e}") for i in range(len(jobs))}
+    if not text_block:
+        return {i: (None, True, "empty scorer response") for i in range(len(jobs))}
     text = strip_code_fence(text_block.strip())
 
     try:
@@ -134,11 +127,6 @@ def score_batch(client, profile, jobs):
 
 
 def run_scoring():
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY not set — add it to config/.env")
-
-    client = anthropic.Anthropic(api_key=api_key)
     profile = load_target_profile()
 
     conn = sqlite3.connect(DB_PATH)
@@ -176,7 +164,7 @@ def run_scoring():
     candidates = []  # (job, score, reason) for everything that passed both checks
     for start in range(0, len(after_exclusion), BATCH_SIZE):
         batch = after_exclusion[start:start + BATCH_SIZE]
-        results = score_batch(client, profile, batch)
+        results = score_batch(profile, batch)
         for i, job in enumerate(batch):
             score, location_ok, reason = results[i]
             if score is None:

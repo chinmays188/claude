@@ -1,17 +1,15 @@
 import json
-import os
 import sqlite3
 
-import anthropic
 from dotenv import load_dotenv
 
+import llm_client
 from contacts import classify_contact
 from state import DB_PATH, ROOT
 from tailoring import load_master_resume
 
 load_dotenv(ROOT / "config" / ".env", override=True)
 
-MODEL = "claude-sonnet-5"
 MAX_WORDS = 300
 
 TONE_BY_CATEGORY = {
@@ -31,6 +29,7 @@ Hard requirements:
 - Connect that problem to 1-2 concrete pieces of the candidate's past experience (from their resume below)
   that show they can solve it — use real specifics (metrics, systems built), not vague claims.
 - Do not invent experience or metrics not present in the candidate's resume.
+- Include the candidate's portfolio link ({portfolio_url}) once, naturally — e.g. in the sign-off, not as a separate call-to-action.
 
 Job description:
 {jd_text}
@@ -42,11 +41,11 @@ Candidate name: {candidate_name}
 Candidate resume (JSON — headline, career_summary, and experience bullets):
 {resume_json}
 
-Sign off with the candidate's first name only. Return ONLY the message text, no preamble, no subject line.
+Sign off with the candidate's first name and the portfolio link. Return ONLY the message text, no preamble, no subject line.
 """
 
 
-def draft_message(client, job, contact, master_resume):
+def draft_message(job, contact, master_resume):
     category = classify_contact(contact["title"])
     tone = TONE_BY_CATEGORY.get(category, TONE_BY_CATEGORY["other"])
     resume_summary = {
@@ -68,21 +67,12 @@ def draft_message(client, job, contact, master_resume):
         contact_title=contact["title"],
         candidate_name=master_resume["name"],
         resume_json=json.dumps(resume_summary),
+        portfolio_url=master_resume["contact"]["portfolio_url"],
     )
-    response = client.messages.create(
-        model=MODEL,
-        max_tokens=1000,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return next(b.text for b in response.content if hasattr(b, "text")).strip()
+    return llm_client.complete(prompt).strip()
 
 
 def run_outreach_drafting():
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY not set — add it to config/.env")
-
-    client = anthropic.Anthropic(api_key=api_key)
     master_resume = load_master_resume()
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -99,7 +89,7 @@ def run_outreach_drafting():
         c = dict(row)
         job = {"title": c["job_title"], "company": c["job_company"], "jd_text": c["job_jd_text"]}
         contact = {"name": c["name"], "title": c["title"]}
-        message = draft_message(client, job, contact, master_resume)
+        message = draft_message(job, contact, master_resume)
         conn.execute("UPDATE contacts SET message_draft = ? WHERE id = ?", (message, c["id"]))
         conn.commit()
         drafted += 1

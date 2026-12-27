@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.chinmay.job-agent.daily</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/chinmay/claude.md/Project/job-agent/run_daily.sh</string>
+    </array>
+
+    <!-- Fires at 19:00 local time daily. Mac's local time is already IST,
+         confirmed via `date` before writing this file — no timezone offset needed. -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>19</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+
+    <!-- Also runs once when this job is loaded (covers a fresh login/reboot)
+         and the script itself is idempotent per-day, so this can't double-run. -->
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Re-checks every 30 minutes in addition to the 19:00 trigger, so a Mac
+         that wakes up late in the day still catches the missed run within
+         the same day instead of waiting until tomorrow's 19:00 fire. The
+         run_daily.sh script's own already-ran check makes this safe to fire
+         repeatedly without duplicate runs. -->
+    <key>StartInterval</key>
+    <integer>1800</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/chinmay/claude.md/Project/job-agent/logs/launchd.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/chinmay/claude.md/Project/job-agent/logs/launchd.err.log</string>
+</dict>
+</plist>

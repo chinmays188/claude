@@ -3,6 +3,7 @@
   "jitter_seconds_min": 30,
   "jitter_seconds_max": 90,
   "daily_mcp_call_ceiling": 200,
+  "daily_mcp_call_ceiling_naukri": 50,
   "max_contacts_per_company": 5,
   "contact_priority_order": [
     "hiring_manager",

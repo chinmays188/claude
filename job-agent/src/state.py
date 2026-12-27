@@ -27,10 +27,18 @@ def load_config():
 
 
 def load_runtime_state():
+    """Per-source backoff state, keyed by source name. Transparently
+    upgrades the old flat (LinkedIn-only, pre-multi-source) shape —
+    {"backoff_until":.., "backoff_minutes":..} — into {"linkedin": {...}}
+    on first read, so existing backoff state isn't lost when a second
+    source (e.g. naukri) is added."""
     if not STATE_PATH.exists():
-        return {"backoff_until": None, "backoff_minutes": 0}
+        return {}
     with open(STATE_PATH) as f:
-        return json.load(f)
+        state = json.load(f)
+    if "backoff_until" in state or "backoff_minutes" in state:
+        state = {"linkedin": state}
+    return state
 
 
 def save_runtime_state(state):
@@ -44,71 +52,77 @@ def check_kill_switch():
         raise KillSwitchActive("kill_switch is set to true in agent_config.json — halting run")
 
 
-def check_backoff():
+def check_backoff(source="linkedin"):
     state = load_runtime_state()
-    if state.get("backoff_until"):
-        until = datetime.fromisoformat(state["backoff_until"])
+    source_state = state.get(source, {})
+    if source_state.get("backoff_until"):
+        until = datetime.fromisoformat(source_state["backoff_until"])
         if datetime.now() < until:
-            raise BackoffActive(f"in backoff until {until.isoformat()}")
+            raise BackoffActive(f"{source} in backoff until {until.isoformat()}")
 
 
-def trigger_backoff():
+def trigger_backoff(source="linkedin"):
     config = load_config()
     state = load_runtime_state()
+    source_state = state.get(source, {})
     start = config["backoff"]["start_minutes"]
     cap = config["backoff"]["cap_minutes"]
-    current = state.get("backoff_minutes", 0)
+    current = source_state.get("backoff_minutes", 0)
     next_minutes = min(current * 2, cap) if current else start
-    state["backoff_minutes"] = next_minutes
-    state["backoff_until"] = (datetime.now() + timedelta(minutes=next_minutes)).isoformat()
+    source_state["backoff_minutes"] = next_minutes
+    source_state["backoff_until"] = (datetime.now() + timedelta(minutes=next_minutes)).isoformat()
+    state[source] = source_state
     save_runtime_state(state)
     return next_minutes
 
 
-def clear_backoff():
+def clear_backoff(source="linkedin"):
     state = load_runtime_state()
-    state["backoff_minutes"] = 0
-    state["backoff_until"] = None
+    state[source] = {"backoff_minutes": 0, "backoff_until": None}
     save_runtime_state(state)
 
 
-def calls_made_today():
+def calls_made_today(source="linkedin"):
     conn = sqlite3.connect(DB_PATH)
     today = datetime.now().strftime("%Y-%m-%d")
     row = conn.execute(
-        "SELECT COALESCE(SUM(calls_made), 0) FROM run_log WHERE timestamp LIKE ?",
-        (f"{today}%",),
+        "SELECT COALESCE(SUM(calls_made), 0) FROM run_log WHERE timestamp LIKE ? AND source = ?",
+        (f"{today}%", source),
     ).fetchone()
     conn.close()
     return row[0]
 
 
-def check_daily_ceiling(additional_calls=0):
+def _ceiling_config_key(source):
+    return "daily_mcp_call_ceiling" if source == "linkedin" else f"daily_mcp_call_ceiling_{source}"
+
+
+def check_daily_ceiling(source="linkedin", additional_calls=0):
     config = load_config()
-    ceiling = config["daily_mcp_call_ceiling"]
-    made = calls_made_today()
+    ceiling = config[_ceiling_config_key(source)]
+    made = calls_made_today(source)
     if made + additional_calls > ceiling:
-        raise DailyCeilingReached(f"{made} calls made today, ceiling is {ceiling}")
+        raise DailyCeilingReached(f"{made} {source} calls made today, ceiling is {ceiling}")
     return ceiling - made
 
 
-def log_run(calls_made, errors=None, backoff_state=None):
+def log_run(calls_made, errors=None, backoff_state=None, source="linkedin"):
     conn = sqlite3.connect(DB_PATH)
     conn.execute(
-        "INSERT INTO run_log (timestamp, calls_made, errors, backoff_state) VALUES (?, ?, ?, ?)",
-        (datetime.now().isoformat(), calls_made, errors, backoff_state),
+        "INSERT INTO run_log (timestamp, calls_made, errors, backoff_state, source) VALUES (?, ?, ?, ?, ?)",
+        (datetime.now().isoformat(), calls_made, errors, backoff_state, source),
     )
     conn.commit()
     conn.close()
 
 
-def preflight():
+def preflight(source="linkedin"):
     """Call at the top of every scheduled run. Raises if the run should not proceed."""
     check_kill_switch()
-    check_backoff()
-    remaining = check_daily_ceiling()
+    check_backoff(source)
+    remaining = check_daily_ceiling(source)
     if remaining <= 0:
-        raise DailyCeilingReached("0 calls remaining today")
+        raise DailyCeilingReached(f"0 {source} calls remaining today")
     return remaining
 
 

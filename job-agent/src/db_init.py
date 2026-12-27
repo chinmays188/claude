@@ -20,7 +20,9 @@ CREATE TABLE IF NOT EXISTS jobs (
             ('not_attempted', 'found', 'no_contacts_found', 'company_unverified')),
     tailoring_diff TEXT,
     status TEXT NOT NULL DEFAULT 'new'
-        CHECK (status IN ('new', 'scored', 'tailor_pending_review', 'tailored', 'digested', 'rejected', 'scoring_failed'))
+        CHECK (status IN ('new', 'scored', 'tailor_pending_review', 'tailored', 'digested', 'rejected', 'scoring_failed')),
+    source TEXT NOT NULL DEFAULT 'linkedin'
+        CHECK (source IN ('linkedin', 'linkedin_post', 'naukri'))
 );
 
 CREATE TABLE IF NOT EXISTS contacts (
@@ -40,7 +42,8 @@ CREATE TABLE IF NOT EXISTS run_log (
     timestamp TEXT NOT NULL,
     calls_made INTEGER NOT NULL DEFAULT 0,
     errors TEXT,
-    backoff_state TEXT
+    backoff_state TEXT,
+    source TEXT NOT NULL DEFAULT 'linkedin'
 );
 
 CREATE TABLE IF NOT EXISTS stage_runs (
@@ -171,6 +174,54 @@ def migrate_jobs_table(conn):
         """)
         conn.commit()
         print("Migrated jobs table: added tailoring_diff, widened status to include 'tailor_pending_review'")
+        cols = [row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()]
+
+    if "source" not in cols:
+        conn.executescript("""
+            ALTER TABLE jobs RENAME TO jobs_old;
+
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                company TEXT NOT NULL,
+                location TEXT,
+                jd_text TEXT,
+                posted_at TEXT,
+                first_seen_at TEXT NOT NULL,
+                relevance_score REAL,
+                relevance_reason TEXT,
+                job_url TEXT,
+                contact_search_status TEXT NOT NULL DEFAULT 'not_attempted'
+                    CHECK (contact_search_status IN
+                        ('not_attempted', 'found', 'no_contacts_found', 'company_unverified')),
+                tailoring_diff TEXT,
+                status TEXT NOT NULL DEFAULT 'new'
+                    CHECK (status IN ('new', 'scored', 'tailor_pending_review', 'tailored', 'digested', 'rejected', 'scoring_failed')),
+                source TEXT NOT NULL DEFAULT 'linkedin'
+                    CHECK (source IN ('linkedin', 'linkedin_post', 'naukri'))
+            );
+
+            INSERT INTO jobs (id, title, company, location, jd_text, posted_at,
+                               first_seen_at, relevance_score, relevance_reason,
+                               job_url, contact_search_status, tailoring_diff, status, source)
+            SELECT id, title, company, location, jd_text, posted_at,
+                   first_seen_at, relevance_score, relevance_reason,
+                   job_url, contact_search_status, tailoring_diff, status, 'linkedin'
+            FROM jobs_old;
+
+            DROP TABLE jobs_old;
+            CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+        """)
+        conn.commit()
+        print("Migrated jobs table: added source (backfilled existing rows as 'linkedin')")
+
+
+def migrate_run_log_table(conn):
+    cols = [row[1] for row in conn.execute("PRAGMA table_info(run_log)").fetchall()]
+    if "source" not in cols:
+        conn.execute("ALTER TABLE run_log ADD COLUMN source TEXT NOT NULL DEFAULT 'linkedin'")
+        conn.commit()
+        print("Migrated run_log table: added source (backfilled existing rows as 'linkedin')")
 
 
 def init_db():
@@ -179,6 +230,7 @@ def init_db():
     conn.executescript(SCHEMA)
     conn.commit()
     migrate_jobs_table(conn)
+    migrate_run_log_table(conn)
     conn.close()
     print(f"DB initialized at {DB_PATH}")
 

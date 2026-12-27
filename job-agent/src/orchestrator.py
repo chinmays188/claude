@@ -47,15 +47,11 @@ def run_discovery_stage():
 
 
 def run_scoring_stage():
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        return None  # signals "skipped" to the caller
     scored, rejected, failed = scoring.run_scoring()
     return f"{len(scored)} passed threshold, {len(rejected)} rejected, {len(failed)} failed to score"
 
 
 def run_tailoring_stage():
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        return None
     # Only generates diffs + emails them for review; no PDF is rendered here.
     # A human must run `python3 tailoring.py --approve <job_id>` (or
     # --approve-all) before contacts/outreach/digest have any 'tailored'
@@ -73,8 +69,6 @@ def run_contacts_stage():
 
 
 def run_outreach_digest_stage():
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        return None
     n_drafted = outreach.run_outreach_drafting()
 
     digests = digest.build_all_digests()

@@ -44,11 +44,11 @@ def job_exists(conn, job_id):
     return row is not None
 
 
-def insert_job(conn, job):
+def insert_job(conn, job, source="linkedin"):
     conn.execute(
         """INSERT OR IGNORE INTO jobs
-           (id, title, company, location, jd_text, posted_at, first_seen_at, job_url, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new')""",
+           (id, title, company, location, jd_text, posted_at, first_seen_at, job_url, status, source)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', ?)""",
         (
             job["id"],
             job["title"],
@@ -57,7 +57,8 @@ def insert_job(conn, job):
             job.get("jd_text"),
             job.get("posted_at"),
             datetime.now().isoformat(),
-            f"https://www.linkedin.com/jobs/view/{job['id']}/",
+            job.get("job_url") or f"https://www.linkedin.com/jobs/view/{job['id']}/",
+            source,
         ),
     )
     conn.commit()

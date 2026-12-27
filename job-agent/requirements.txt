@@ -1,4 +1,3 @@
 mcp
-anthropic
 reportlab
 python-dotenv

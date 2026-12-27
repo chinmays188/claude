@@ -283,8 +283,14 @@ async def run_contact_discovery():
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    # Excludes jobs that already have contacts — a job can sit at 'tailored'
+    # across multiple runs (e.g. if a later stage failed), and without this
+    # exclusion it would get re-processed and its contacts duplicated every
+    # time contact discovery runs again.
     jobs = conn.execute(
-        "SELECT * FROM jobs WHERE status = 'tailored' ORDER BY relevance_score DESC"
+        """SELECT * FROM jobs WHERE status = 'tailored'
+           AND id NOT IN (SELECT DISTINCT job_id FROM contacts)
+           ORDER BY relevance_score DESC"""
     ).fetchall()
 
     calls_made = 0
