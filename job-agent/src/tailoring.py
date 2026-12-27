@@ -30,9 +30,11 @@ OUTPUT_DIR = ROOT / "resume" / "tailored"
 # A real complaint caught this: the prompt previously told the model to
 # compress bullets to "110-120 chars", which left most lines 70-170pt short
 # of the right margin even though the master resume's own bullets commonly
-# run 115-180 chars. BULLET_CHAR_LIMIT is the hard backstop — any bullet
-# still over this after the main tailoring call is sent back for a
-# targeted re-tighten rather than trusting the model to have complied.
+# run 115-180 chars. BULLET_CHAR_LIMIT is only the STARTING budget for the
+# post-tailoring retighten pass (enforce_bullet_length) — that pass measures
+# actual wrap via _bullet_line_count() and keeps shrinking the budget until
+# the bullet genuinely renders on one line, rather than trusting a fixed
+# char count to be the right cutoff (it isn't — word lengths vary too much).
 BULLET_CHAR_LIMIT = 145
 
 # master_resume.pdf (the real uploaded resume) is set in Proxima Nova, a
@@ -212,8 +214,8 @@ Bullet: {bullet}
 """
 
 
-def _tighten_bullet(bullet_text):
-    prompt = _TIGHTEN_PROMPT.format(limit=BULLET_CHAR_LIMIT, bullet=bullet_text)
+def _tighten_bullet(bullet_text, limit):
+    prompt = _TIGHTEN_PROMPT.format(limit=limit, bullet=bullet_text)
     try:
         text_block = llm_client.complete(prompt)
     except RuntimeError:
@@ -223,25 +225,82 @@ def _tighten_bullet(bullet_text):
     return text_block.strip().strip('"')
 
 
+# A char-count check isn't precise enough — "fits under N characters" can
+# still wrap, leaving a tiny fragment alone on a second line (an abrupt-
+# looking line break a real complaint called out, e.g. "NPS +3" stranded
+# on its own). This simulates the actual greedy word-wrap reportlab will
+# do, measuring real glyph widths (bold runs included) at the real render
+# font/size, so "does this fit on one line" is measured, not guessed.
+_BULLET_MARKER = "•  "
+_SIDE_MARGIN = 0.17 * inch
+_AVAILABLE_BULLET_WIDTH = (
+    (letter[0] - 2 * _SIDE_MARGIN)  # content_width
+    - 6  # BulletStyle's leftIndent
+    - pdfmetrics.stringWidth(_BULLET_MARKER, _BASE_FONT, 10)  # marker reserves its own space
+)
+
+
+def _bold_word_spans(text):
+    """[(word, is_bold), ...] — splits **bold** markup into words so each
+    word can be measured in the font it will actually render with."""
+    words = []
+    last = 0
+    for m in _BOLD_MARKDOWN_RE.finditer(text):
+        if m.start() > last:
+            words.extend((w, False) for w in text[last:m.start()].split())
+        words.extend((w, True) for w in m.group(1).split())
+        last = m.end()
+    if last < len(text):
+        words.extend((w, False) for w in text[last:].split())
+    return words
+
+
+def _bullet_line_count(text, max_width=_AVAILABLE_BULLET_WIDTH, font_size=10):
+    space_w = pdfmetrics.stringWidth(" ", _BASE_FONT, font_size)
+    lines, cur_width = 1, 0.0
+    for word, is_bold in _bold_word_spans(text):
+        w = pdfmetrics.stringWidth(word, _BOLD_FONT if is_bold else _BASE_FONT, font_size)
+        add = w if cur_width == 0 else space_w + w
+        if cur_width + add > max_width:
+            lines += 1
+            cur_width = w
+        else:
+            cur_width += add
+    return lines
+
+
 def enforce_bullet_length(tailored, diff_entries):
     """Re-prompts Claude for a shorter version of any experience/passion-
-    project bullet still over BULLET_CHAR_LIMIT after the main tailoring
-    call — the prompt's length guidance alone isn't reliably followed.
-    The achievement line is exempt (it's allowed to wrap to two lines).
+    project bullet that would actually wrap past one line at render time
+    (measured, not estimated by character count) — the prompt's length
+    guidance alone isn't reliably followed. The achievement line is exempt
+    (it's allowed to wrap to two lines). Retries with a progressively
+    tighter character budget up to 3 times; if a bullet still wouldn't
+    fit after that (very rare), the last attempt is kept rather than
+    retrying forever.
 
     Also updates the matching diff entry's new_text so the review email
     reflects the bullet that will actually render, not the pre-tighten
     draft the model originally proposed."""
     def tighten_and_sync(bullet_text):
-        if len(bullet_text) <= BULLET_CHAR_LIMIT:
+        if _bullet_line_count(bullet_text) <= 1:
             return bullet_text
-        tightened = _tighten_bullet(bullet_text)
+        current = bullet_text
+        limit = min(BULLET_CHAR_LIMIT, len(bullet_text) - 1)
+        for _ in range(3):
+            tightened = _tighten_bullet(current, limit)
+            if tightened == current:
+                break  # model made no progress — stop rather than loop
+            current = tightened
+            if _bullet_line_count(current) <= 1:
+                break
+            limit = max(40, len(current) - 15)  # force a shorter retry
         old_plain = markdown_bold_to_plain(bullet_text).strip()
         for entry in diff_entries:
             if entry.get("new_text") and markdown_bold_to_plain(entry["new_text"]).strip() == old_plain:
-                entry["new_text"] = tightened
+                entry["new_text"] = current
                 entry["reason"] = entry.get("reason", "") + " (auto-tightened to fit one line)"
-        return tightened
+        return current
 
     for role in tailored.get("experience", []):
         for group in role.get("groups", []):
@@ -486,7 +545,7 @@ def render_pdf(master_resume, tailored, output_path):
     # Side margins match master_resume.pdf's own layout (~0.17in each side,
     # measured from its text bounding boxes) rather than reportlab's wider
     # defaults, which left noticeably more whitespace than the master resume.
-    side_margin = 0.17 * inch
+    side_margin = _SIDE_MARGIN
 
     # Progressively shrink font/spacing, then trim content, until the resume
     # fits strictly on one page — the candidate's master resume is a one-pager
@@ -531,7 +590,68 @@ def _classify_diff_entry(entry):
     return "reworded"
 
 
-def format_diff_summary(job, diff_entries):
+POINTERS_PROMPT = """Based on this job description, the company, and the candidate's full real profile
+below, suggest 4-6 short "positioning pointers" — things worth saying out loud in an outreach message,
+cover note, or interview conversation, connecting the candidate's REAL experience/background to this
+specific role and company.
+
+Hard requirements:
+- Ground every pointer ONLY in things already true and present in the candidate's profile below
+  (any role's bullets, skills, passion projects, education, achievements) — do not invent anything.
+- Each pointer must be genuinely specific to THIS job description and company, not generic career
+  advice that could apply to any PM role.
+- Do NOT just restate a bullet already selected for the tailored resume below — surface a connection
+  or angle the bullet-level edit didn't have room for (e.g. a passion project, a skill combination,
+  an achievement from a role whose bullets got cut, a question worth asking the interviewer).
+- A pointer may honestly flag a real gap against the JD (e.g. "the JD wants 5+ years in fintech; be
+  ready to address this directly rather than imply more fintech depth than you have") if that's
+  useful — don't fabricate a way to paper over a gap, just flag it.
+
+Job description:
+{jd_text}
+
+Company: {company}
+
+Candidate's full profile (same source as the resume — nothing here is fabricated):
+{profile_json}
+
+Bullets already selected for this job's tailored resume (don't just repeat these):
+{tailored_bullets_json}
+
+Return ONLY a JSON array of objects: [{{"pointer": "...", "reason": "..."}}, ...]
+"""
+
+
+def generate_positioning_pointers(job, master_resume, tailored):
+    """Advisory-only content for the review email — never touches the
+    resume/PDF itself. Lets the candidate's real, full profile (including
+    bullets the tailoring pass cut, skills, passion projects) surface
+    talking points the bullet-level diff has no room for, without
+    violating the no-fabrication rule the resume content itself follows."""
+    tailored_bullets = []
+    for role in tailored.get("experience", []):
+        if role.get("achievement"):
+            tailored_bullets.append(role["achievement"])
+        for group in role.get("groups", []):
+            tailored_bullets.extend(group["bullets"])
+
+    prompt = POINTERS_PROMPT.format(
+        jd_text=(job.get("jd_text") or "")[:4000],
+        company=job["company"],
+        profile_json=json.dumps(master_resume),
+        tailored_bullets_json=json.dumps(tailored_bullets),
+    )
+    try:
+        text_block = llm_client.complete(prompt)
+        pointers = json.loads(strip_code_fence(text_block.strip()))
+        if isinstance(pointers, list):
+            return pointers
+    except (RuntimeError, json.JSONDecodeError):
+        pass
+    return []  # advisory content — fail soft rather than blocking the review email
+
+
+def format_diff_summary(job, diff_entries, pointers=None):
     """Human-readable per-bullet diff for email review — grouped by change
     type so reworded/reordered/removed/kept are each easy to scan, with the
     reason always visible next to the bullet it applies to."""
@@ -560,6 +680,13 @@ def format_diff_summary(job, diff_entries):
             lines.append(f"  - {e['original_text']}")
             lines.append(f"    Reason: {e.get('reason', '')}")
         lines.append("")
+    if pointers:
+        lines.append("POSITIONING POINTERS (for outreach/interview use — not in the resume itself):")
+        for p in pointers:
+            lines.append(f"  - {p.get('pointer', '')}")
+            if p.get("reason"):
+                lines.append(f"    Why: {p['reason']}")
+        lines.append("")
 
     return "\n".join(lines)
 
@@ -582,12 +709,13 @@ def generate_diffs():
         tailored = tailor_resume(job["jd_text"] or "", master_resume)
         diff_entries = tailored.pop("diff", [])
         tailored = enforce_bullet_length(tailored, diff_entries)
+        pointers = generate_positioning_pointers(job, master_resume, tailored)
         conn.execute(
             "UPDATE jobs SET status = 'tailor_pending_review', tailoring_diff = ? WHERE id = ?",
-            (json.dumps({"tailored": tailored, "diff": diff_entries}), job["id"]),
+            (json.dumps({"tailored": tailored, "diff": diff_entries, "pointers": pointers}), job["id"]),
         )
         conn.commit()
-        pending.append((job, diff_entries))
+        pending.append((job, diff_entries, pointers))
 
     conn.close()
     return pending
@@ -650,7 +778,7 @@ def send_diff_review_email(pending):
         return
 
     config = load_config()
-    body = "\n---\n\n".join(format_diff_summary(job, diff) for job, diff in pending)
+    body = "\n---\n\n".join(format_diff_summary(job, diff, pointers) for job, diff, pointers in pending)
     body = (
         f"{len(pending)} resume(s) tailored and awaiting your review before PDFs are built.\n"
         f"Approve with: python3 tailoring.py --approve <job_id>  (or --approve-all)\n\n---\n\n"
