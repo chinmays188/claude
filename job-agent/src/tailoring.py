@@ -72,6 +72,28 @@ elif Path(_UNICODE_FONT_PATH).exists():
 else:
     _BASE_FONT, _BOLD_FONT = "Helvetica", "Helvetica-Bold"
 
+# Avenir Next's cmap doesn't cover ₹ (confirmed directly — renders as a blank
+# space, not even a tofu box) even though it's the primary font above. Rather
+# than drop the glyph or reword every rupee-metric bullet to "Rs."/"INR",
+# register Helvetica.ttc separately under its own family and wrap just the ₹
+# character in an inline <font> tag so that one glyph borrows a face that
+# actually has it, while everything else keeps using the primary font.
+_RUPEE_FALLBACK_FONT = None
+if _BASE_FONT != "Helvetica" and Path(_UNICODE_FONT_PATH).exists():
+    pdfmetrics.registerFont(TTFont("RupeeFallback", _UNICODE_FONT_PATH, subfontIndex=0))
+    pdfmetrics.registerFont(TTFont("RupeeFallback-Bold", _UNICODE_FONT_PATH, subfontIndex=1))
+    pdfmetrics.registerFontFamily(
+        "RupeeFallback", normal="RupeeFallback", bold="RupeeFallback-Bold",
+        italic="RupeeFallback", boldItalic="RupeeFallback-Bold",
+    )
+    _RUPEE_FALLBACK_FONT = "RupeeFallback"
+
+
+def _apply_rupee_fallback(text):
+    if _RUPEE_FALLBACK_FONT and "₹" in text:
+        return text.replace("₹", f'<font name="{_RUPEE_FALLBACK_FONT}">₹</font>')
+    return text
+
 TAILOR_PROMPT = """You are tailoring a resume to a specific job description. Your job is to make a
 reader who has this JD open conclude "this candidate's experience maps directly onto what we need" —
 not to produce a cosmetically different copy of the same resume. Bolding keywords and reordering
@@ -103,9 +125,9 @@ bullet that's already a reasonable length just to make it shorter. Only tighten 
 redundant qualifiers when a bullet is actually longer than that (~145+ chars); never cut a metric,
 number, or the core claim to do so. A reframed bullet that's roughly the same length as its
 original is normal and expected, not a sign you under-edited it — reframing is about the words and
-emphasis, not about making every bullet shorter. The per-role achievement line (an italic,
-non-bulleted recognition/award line, not every role has one) is the one exception and may run
-longer / wrap to two lines.
+emphasis, not about making every bullet shorter. A role's intro_lines (italic, non-bulleted —
+an award/recognition line, sometimes followed by one charter/scope-setting line; not every role
+has any) are the one exception and may run longer / wrap to two lines.
 
 Each role's bullets are organized into groups — some have a sub-heading label (e.g. "Marketplace
 Operations & Strategy"), some don't (label is null, meaning those bullets sit directly under the
@@ -113,12 +135,16 @@ role header with no sub-heading). Preserve this grouping structure: you may reor
 a group, reorder or cut entire groups, or cut individual bullets, but do not invent new group
 labels or move a bullet into a different group than it started in.
 
-For every achievement and bullet in the master resume's experience[].groups[].bullets and
-passion_projects, report in the diff what you did to it and why. The reason must say WHY this
+For every career_summary bullet, intro_line, and experience bullet in the master resume, and every
+passion_projects bullet, report in the diff what you did to it and why. The reason must say WHY this
 specific JD justifies the choice — "reframed to lead with marketplace ops since the JD is about
 a logistics platform, not CX" is a real reason; "reworded for clarity" is not. If a bullet's
 new_text is substantively identical to original_text, that is only acceptable when the bullet is
 already a near-perfect match for this JD as written — it should be the exception, not the norm.
+
+The career_summary (3 short bullets right under the headline) follows the exact same reframe/cut/bold
+rules as everything else — it's the reader's first impression, so it should speak to this JD's domain
+immediately, not read as a generic intro.
 
 Job description:
 {jd_text}
@@ -128,11 +154,14 @@ Master resume (JSON, bullets tagged by skill/domain/impact_area):
 
 Return ONLY a JSON object with this shape:
 {{
+  "career_summary": [<reframed career_summary bullet texts with **bold** spans — keep all 3 unless one
+    is genuinely irrelevant to this JD, in which case cutting to 2 is acceptable>],
   "experience": [
     {{"company": "...", "title": "...", "subtitle": "<copied unchanged from the master resume, e.g. '(Post MBA)'>",
       "start_date": "...", "end_date": "...",
-      "achievement": <reframed achievement text with **bold** spans, or null if this role has none
-        or it was cut>,
+      "intro_lines": [<reframed intro-line texts with **bold** spans, same order as the master resume —
+        these are the role's non-bulleted italic lines (an award/recognition line, sometimes followed
+        by one charter/scope-setting line); may be an empty list if this role has none, or cut>],
       "groups": [
         {{"label": <the group's original label, unchanged, or null>,
           "bullets": [<reframed bullet texts with **bold** spans, reordered within this group by
@@ -147,10 +176,10 @@ Return ONLY a JSON object with this shape:
   }},
   "passion_projects": [<selected/reordered passion_projects bullet texts with **bold** spans, keep all but reorder by relevance>],
   "diff": [
-    {{"original_text": "<exact original achievement/bullet text from the master resume, WITHOUT any **bold** markup>",
-      "new_text": "<the text exactly as it appears in experience/passion_projects above, WITH its
-        **bold** markup intact if it has any — null only if this achievement/bullet was cut entirely>",
-      "section": "achievement|experience|passion_projects",
+    {{"original_text": "<exact original career_summary/intro-line/bullet text from the master resume, WITHOUT any **bold** markup>",
+      "new_text": "<the text exactly as it appears in career_summary/experience/passion_projects above, WITH its
+        **bold** markup intact if it has any — null only if this bullet was cut entirely>",
+      "section": "career_summary|intro_line|experience|passion_projects",
       "reason": "<one sentence tied to THIS job's actual domain/priorities — why reframed this way,
         why cut, or — rarely — why kept verbatim>"}}
   ]
@@ -164,13 +193,11 @@ def load_master_resume():
 
 
 def flat_role_bullets(role):
-    """Flattens a role's achievement + grouped bullets into one plain list
+    """Flattens a role's intro lines + grouped bullets into one plain list
     of strings — used wherever a prompt just needs the candidate's real
     accomplishments as context (outreach drafting, LinkedIn replies), not
     the PDF's groups/sub-headings structure itself."""
-    texts = []
-    if role.get("achievement"):
-        texts.append(role["achievement"]["text"])
+    texts = [line["text"] for line in role.get("intro_lines", [])]
     for group in role.get("groups", []):
         texts.extend(b["text"] for b in group["bullets"])
     return texts
@@ -275,8 +302,8 @@ def enforce_bullet_length(tailored, diff_entries):
     """Re-prompts Claude for a shorter version of any experience/passion-
     project bullet that would actually wrap past one line at render time
     (measured, not estimated by character count) — the prompt's length
-    guidance alone isn't reliably followed. The achievement line is exempt
-    (it's allowed to wrap to two lines). Retries with a progressively
+    guidance alone isn't reliably followed. A role's intro_lines are exempt
+    (they're allowed to wrap to two lines). Retries with a progressively
     tighter character budget up to 3 times; if a bullet still wouldn't
     fit after that (very rare), the last attempt is kept rather than
     retrying forever.
@@ -379,6 +406,7 @@ def markdown_bold_to_reportlab(text):
     reportlab's inline <b> tag, and escape any literal & so Paragraph's
     XML-like parser doesn't choke on ampersands in job/company text."""
     text = (text or "").replace("&", "&amp;")
+    text = _apply_rupee_fallback(text)
     return _BOLD_MARKDOWN_RE.sub(r"<b>\1</b>", text)
 
 
@@ -485,15 +513,20 @@ def _build_story(master_resume, tailored, scale, spacer_scale, content_width):
         Paragraph(master_resume["name"], _NAME_STYLE),
         Paragraph(headline_line, _HEADLINE_STYLE),
         sp(4),
-        _section_heading("Professional Experience", section_style, content_width),
     ]
+    if tailored.get("career_summary"):
+        story.append(_section_heading("Career Summary", section_style, content_width))
+        story.append(sp(4))
+        story.extend(bullet_para(b) for b in tailored["career_summary"])
+        story.append(sp(8))
+    story.append(_section_heading("Professional Experience", section_style, content_width))
 
     for role in tailored["experience"]:
         story.append(sp(6))
         story.append(_role_header_row(role, role_title_style, role_date_style, role_col_widths))
         story.append(sp(3))
-        if role.get("achievement"):
-            story.append(Paragraph(f"<i>{markdown_bold_to_reportlab(role['achievement'])}</i>", achievement_style))
+        for line in role.get("intro_lines", []):
+            story.append(Paragraph(f"<i>{markdown_bold_to_reportlab(line)}</i>", achievement_style))
         for group in role.get("groups", []):
             if group.get("label"):
                 story.append(Paragraph(f"<u>{group['label']}</u>", group_label_style))
@@ -517,7 +550,7 @@ def _build_story(master_resume, tailored, scale, spacer_scale, content_width):
 
     if tailored.get("passion_projects"):
         story.append(sp(8))
-        story.append(_section_heading("Passion Projects", section_style, content_width))
+        story.append(_section_heading("Passion Projects - AI Systems", section_style, content_width))
         story.append(sp(4))
         story.extend(bullet_para(b) for b in tailored["passion_projects"])
 
@@ -632,8 +665,7 @@ def generate_positioning_pointers(job, master_resume, tailored):
     violating the no-fabrication rule the resume content itself follows."""
     tailored_bullets = []
     for role in tailored.get("experience", []):
-        if role.get("achievement"):
-            tailored_bullets.append(role["achievement"])
+        tailored_bullets.extend(role.get("intro_lines", []))
         for group in role.get("groups", []):
             tailored_bullets.extend(group["bullets"])
 
@@ -686,7 +718,7 @@ Return ONLY a JSON array: [{{"role_company": "<the company field from the matchi
 
 def _find_owning_role(master_resume, original_text):
     for role in master_resume.get("experience", []):
-        if role.get("achievement") and role["achievement"]["text"] == original_text:
+        if any(line["text"] == original_text for line in role.get("intro_lines", [])):
             return role
         for group in role.get("groups", []):
             for b in group["bullets"]:
