@@ -1,6 +1,7 @@
 import json
 import re
 import sqlite3
+from datetime import datetime
 
 from dotenv import load_dotenv
 
@@ -146,6 +147,7 @@ def score_batch(profile, jobs):
 def run_scoring():
     profile = load_target_profile()
     target_companies = load_target_companies()
+    now = datetime.now().isoformat()
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -159,15 +161,15 @@ def run_scoring():
     for job in jobs:
         if is_excluded(profile, job):
             conn.execute(
-                "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = ? WHERE id = ?",
-                (0.0, "company is in excluded_companies", "rejected", job["id"]),
+                "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = ?, scored_at = ? WHERE id = ?",
+                (0.0, "company is in excluded_companies", "rejected", now, job["id"]),
             )
             rejected.append((job["id"], 0.0, "excluded company"))
         elif not location_matches_target(job, profile):
             conn.execute(
-                "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = ? WHERE id = ?",
+                "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = ?, scored_at = ? WHERE id = ?",
                 (0.0, f"location does not match target region: {job.get('location') or '(none scraped)'}",
-                 "rejected", job["id"]),
+                 "rejected", now, job["id"]),
             )
             rejected.append((job["id"], 0.0, "location mismatch"))
         else:
@@ -188,14 +190,14 @@ def run_scoring():
             if score is None:
                 failed.append((job["id"], reason))
                 conn.execute(
-                    "UPDATE jobs SET relevance_score = NULL, relevance_reason = ?, status = 'scoring_failed' WHERE id = ?",
-                    (reason, job["id"]),
+                    "UPDATE jobs SET relevance_score = NULL, relevance_reason = ?, status = 'scoring_failed', scored_at = ? WHERE id = ?",
+                    (reason, now, job["id"]),
                 )
                 continue
             if not location_ok:
                 conn.execute(
-                    "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = 'rejected' WHERE id = ?",
-                    (score, f"{reason} (rejected: not actually workable from a target location)", job["id"]),
+                    "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = 'rejected', scored_at = ? WHERE id = ?",
+                    (score, f"{reason} (rejected: not actually workable from a target location)", now, job["id"]),
                 )
                 rejected.append((job["id"], score, "location mismatch (JD content)"))
                 continue
@@ -219,21 +221,21 @@ def run_scoring():
     scored = []
     for job, score, reason in to_tailor:
         conn.execute(
-            "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = 'scored' WHERE id = ?",
-            (score, reason, job["id"]),
+            "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = 'scored', scored_at = ? WHERE id = ?",
+            (score, reason, now, job["id"]),
         )
         scored.append((job["id"], score, reason))
     for job, score, reason in capped_out:
         reason = f"{reason} (passed threshold but exceeded MAX_TO_TAILOR={MAX_TO_TAILOR} cap)"
         conn.execute(
-            "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = 'rejected' WHERE id = ?",
-            (score, reason, job["id"]),
+            "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = 'rejected', scored_at = ? WHERE id = ?",
+            (score, reason, now, job["id"]),
         )
         rejected.append((job["id"], score, reason))
     for job, score, reason in below_threshold:
         conn.execute(
-            "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = 'rejected' WHERE id = ?",
-            (score, reason, job["id"]),
+            "UPDATE jobs SET relevance_score = ?, relevance_reason = ?, status = 'rejected', scored_at = ? WHERE id = ?",
+            (score, reason, now, job["id"]),
         )
         rejected.append((job["id"], score, reason))
     conn.commit()

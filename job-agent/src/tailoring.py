@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sqlite3
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -16,6 +17,7 @@ from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable,
 )
 
+import digest
 import llm_client
 from state import DB_PATH, ROOT
 
@@ -709,6 +711,109 @@ def format_diff_summary(job, diff_entries, pointers=None):
     return "\n".join(lines)
 
 
+_STATUS_BADGE_COLORS = {
+    "scored": "#1565c0", "tailor_pending_review": "#1565c0",
+    "tailored": "#2e7d32", "digested": "#2e7d32",
+    "rejected": "#888888", "scoring_failed": "#b00020",
+}
+
+
+def discovery_summary_rows(conn, hours=24):
+    """Every job scoring touched in the last N hours, regardless of outcome
+    (scored, rejected, failed) — this is the 'what did discovery+scoring do'
+    overview the review email shows up front, before the per-job resume
+    diff. Scoped by scored_at (when scoring actually ran on it), not
+    first_seen_at (when it was discovered) — a job can sit discovered for a
+    while before scoring gets to it."""
+    cutoff = (datetime.now() - timedelta(hours=hours)).isoformat()
+    rows = conn.execute(
+        "SELECT * FROM jobs WHERE scored_at IS NOT NULL AND scored_at >= ? ORDER BY scored_at DESC",
+        (cutoff,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _discovery_summary_html(jobs):
+    if not jobs:
+        return ""
+    rows_html = []
+    for j in jobs:
+        score = j.get("relevance_score")
+        score_txt = f"{score:.2f}" if score is not None else "n/a"
+        color = _STATUS_BADGE_COLORS.get(j.get("status"), "#888888")
+        source_label = _SOURCE_LABELS.get(j.get("source"), j.get("source") or "n/a")
+        rows_html.append(
+            f'<div style="padding:9px 0;border-bottom:1px solid #eee;font-size:13px;">'
+            f'<strong>{digest.esc(j["title"])}</strong> @ {digest.esc(j["company"])} '
+            f'<span style="color:#888;">({digest.esc(source_label)})</span> '
+            f'<span style="background:{color};color:#fff;border-radius:999px;padding:1px 9px;'
+            f'font-size:11px;font-weight:700;margin-left:4px;">{score_txt}</span>'
+            f'<div style="color:#666;margin-top:3px;">{digest.esc(j.get("relevance_reason") or "")}</div>'
+            f'</div>'
+        )
+    inner = f'<div style="{digest.CARD_STYLE}">' + "".join(rows_html) + "</div>"
+    return digest.html_section(
+        "Discovery & Scoring Summary (last 24h)", digest.SECTION_COLORS["review"], len(jobs), inner,
+    )
+
+
+def _diff_job_card_html(job, diff_entries, pointers=None):
+    """One job's reviewable card: discovery context, grouped diff, and
+    positioning pointers — the HTML counterpart to format_diff_summary()."""
+    groups = {"reworded": [], "reordered_or_emphasized": [], "removed": []}
+    for entry in diff_entries:
+        groups[_classify_diff_entry(entry)].append(entry)
+
+    score = job.get("relevance_score")
+    score_txt = f"{score:.2f}" if score is not None else "n/a"
+    source_label = _SOURCE_LABELS.get(job.get("source"), job.get("source") or "n/a")
+
+    body = [
+        f'<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;">'
+        f'<strong style="font-size:15px;">{digest.esc(job["title"])}</strong>'
+        f'<span style="background:#eef4fc;color:#1565c0;font-size:12px;font-weight:700;'
+        f'border-radius:999px;padding:2px 10px;white-space:nowrap;">Relevance {score_txt}</span>'
+        f'</div>',
+        f'<div style="color:#555;font-size:13px;">{digest.esc(job["company"])} &middot; {digest.esc(job.get("location") or "")} '
+        f'&middot; via {digest.esc(source_label)}</div>',
+        f'<div style="margin-top:4px;"><a href="{digest.esc(job["job_url"])}" style="font-size:13px;">View job posting &rarr;</a></div>',
+        f'<div style="color:#666;font-size:13px;margin-top:6px;font-style:italic;">{digest.esc(job.get("relevance_reason") or "")}</div>',
+    ]
+
+    def entry_block(label, entries, color, show_new=False):
+        if not entries:
+            return ""
+        rows = []
+        for e in entries:
+            rows.append(f'<div style="margin-top:8px;">'
+                        f'<div style="color:#888;font-size:12px;">Original:</div>'
+                        f'<div style="font-size:13px;">{digest.esc(e["original_text"])}</div>'
+                        + (f'<div style="color:#888;font-size:12px;margin-top:3px;">Edited to:</div>'
+                           f'<div style="font-size:13px;">{digest.esc(markdown_bold_to_plain(e["new_text"]))}</div>'
+                           if show_new and e.get("new_text") else "")
+                        + f'<div style="color:#888;font-size:12px;margin-top:3px;">Why: {digest.esc(e.get("reason") or "")}</div>'
+                        f'</div>')
+        return (f'<div style="margin-top:12px;padding-top:10px;border-top:1px solid #eee;">'
+                f'{digest.step_label(label, color)}{"".join(rows)}</div>')
+
+    body.append(entry_block("Reworded", groups["reworded"], "#1565c0", show_new=True))
+    body.append(entry_block("Removed", groups["removed"], "#b00020"))
+    body.append(entry_block("Reordered / re-emphasized", groups["reordered_or_emphasized"], "#777777"))
+
+    if pointers:
+        p_rows = "".join(
+            f'<div style="margin-top:8px;"><strong style="font-size:13px;">{digest.esc(p.get("pointer", ""))}</strong>'
+            f'<div style="color:#666;font-size:12px;margin-top:2px;">Why: {digest.esc(p.get("reason", ""))}</div></div>'
+            for p in pointers
+        )
+        body.append(
+            f'<div style="margin-top:12px;padding-top:10px;border-top:1px solid #eee;">'
+            f'{digest.step_label("Positioning pointers (not in the resume)", "#6a1b9a")}{p_rows}</div>'
+        )
+
+    return f'<div style="{digest.CARD_STYLE}">' + "".join(body) + "</div>"
+
+
 def generate_diffs():
     """Phase 1: for every 'scored' job, call Claude to produce a tailored
     draft + per-bullet diff, but do NOT render a PDF yet. Moves the job to
@@ -735,8 +840,9 @@ def generate_diffs():
         conn.commit()
         pending.append((job, diff_entries, pointers))
 
+    discovery_summary = discovery_summary_rows(conn)
     conn.close()
-    return pending
+    return pending, discovery_summary
 
 
 def approve_and_render(job_id):
@@ -778,15 +884,13 @@ def run_tailoring():
     """Runs the diff-generation phase and emails the diffs for review.
     Does NOT render any PDFs — approval is a separate manual step via
     `python3 tailoring.py --approve <job_id>` or `--approve-all`."""
-    pending = generate_diffs()
+    pending, discovery_summary = generate_diffs()
     if pending:
-        send_diff_review_email(pending)
+        send_diff_review_email(pending, discovery_summary)
     return pending
 
 
-def send_diff_review_email(pending):
-    import smtplib
-    from email.message import EmailMessage
+def send_diff_review_email(pending, discovery_summary=None):
     from state import load_config
 
     gmail_address = os.environ.get("GMAIL_ADDRESS")
@@ -796,21 +900,30 @@ def send_diff_review_email(pending):
         return
 
     config = load_config()
+    discovery_summary = discovery_summary or []
     body = "\n---\n\n".join(format_diff_summary(job, diff, pointers) for job, diff, pointers in pending)
     body = (
         f"{len(pending)} resume(s) tailored and awaiting your review before PDFs are built.\n"
         f"Approve with: python3 tailoring.py --approve <job_id>  (or --approve-all)\n\n---\n\n"
     ) + body
 
-    msg = EmailMessage()
-    msg["Subject"] = f"[Resume Review] {len(pending)} tailored resume(s) awaiting approval"
-    msg["From"] = gmail_address
-    msg["To"] = config["digest_email_to"]
-    msg.set_content(body)
+    summary_html = digest.stat_bar(
+        digest.stat_pill(len(discovery_summary), "jobs scored (24h)")
+        + digest.stat_pill(len(pending), "awaiting approval"),
+        footer_note="Nothing is rendered or sent until you approve each job.",
+    )
+    sections_html = (
+        _discovery_summary_html(discovery_summary)
+        + digest.html_section(
+            "Resume Diff + Pointers Review", digest.SECTION_COLORS["way2"], len(pending),
+            "".join(_diff_job_card_html(job, diff, pointers) for job, diff, pointers in pending),
+        )
+    )
+    html_body = digest.email_shell("Job Agent — Resume Review", summary_html + sections_html)
 
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
-        smtp.login(gmail_address, gmail_app_password)
-        smtp.send_message(msg)
+    subject = f"[Resume Review] {len(pending)} tailored resume(s) awaiting approval"
+    digest.send_digest_email(subject, body, None, gmail_address, gmail_app_password,
+                              config["digest_email_to"], html_body=html_body)
 
 
 if __name__ == "__main__":

@@ -324,6 +324,17 @@ def migrate_connection_note_columns(conn):
             print(f"Migrated {table} table: added connection_note")
 
 
+def migrate_jobs_scored_at_column(conn):
+    """Lets the diff review email scope its discovery/scoring summary to
+    'what scoring just did' rather than first_seen_at (a job can sit
+    discovered for a while before scoring actually runs on it)."""
+    cols = [row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()]
+    if "scored_at" not in cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN scored_at TEXT")
+        conn.commit()
+        print("Migrated jobs table: added scored_at")
+
+
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
@@ -334,6 +345,7 @@ def init_db():
     migrate_run_log_table(conn)
     migrate_company_outreach_log_table(conn)
     migrate_connection_note_columns(conn)
+    migrate_jobs_scored_at_column(conn)
     conn.close()
     print(f"DB initialized at {DB_PATH}")
 

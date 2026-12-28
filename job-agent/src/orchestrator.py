@@ -139,32 +139,11 @@ def run_linkedin_messages_stage():
     return f"{len(sections)} conversation(s) drafted, queued for the next consolidated digest" if sections else "no messages to report"
 
 
-def _h(text):
-    """HTML-escape, preserving line breaks as <br>."""
-    import html as _html_mod
-    return _html_mod.escape(str(text or "")).replace("\n", "<br>")
-
-
-_CARD_STYLE = ("background:#ffffff;border:1px solid #e3e3ea;border-radius:10px;"
-               "padding:16px 18px;margin:12px 0;box-shadow:0 1px 2px rgba(0,0,0,0.04);")
-_STEP_LABEL_STYLE = ("display:inline-block;font-size:11px;font-weight:700;letter-spacing:.03em;"
-                     "text-transform:uppercase;color:#fff;border-radius:4px;padding:2px 8px;margin-bottom:6px;")
-_SECTION_COLORS = {"way1": "#2e7d32", "way2": "#1565c0", "way3": "#e65100", "msgs": "#6a1b9a"}
-
-
-def _html_section(title, color, count, inner_html):
-    return (
-        f'<div style="margin:28px 0;">'
-        f'<div style="display:flex;align-items:center;gap:10px;border-bottom:2px solid {color};padding-bottom:8px;margin-bottom:4px;">'
-        f'<h2 style="margin:0;font-size:16px;color:{color};">{_h(title)}</h2>'
-        f'<span style="background:{color};color:#fff;font-size:11px;font-weight:700;border-radius:999px;padding:2px 9px;">{count}</span>'
-        f'</div>'
-        f'{inner_html}</div>'
-    )
-
-
-def _step_label(text, color):
-    return f'<span style="{_STEP_LABEL_STYLE}background:{color};">{_h(text)}</span>'
+_h = digest.esc
+_CARD_STYLE = digest.CARD_STYLE
+_SECTION_COLORS = digest.SECTION_COLORS
+_html_section = digest.html_section
+_step_label = digest.step_label
 
 
 def run_consolidated_digest_stage():
@@ -271,31 +250,14 @@ def run_consolidated_digest_stage():
     subject = f"[Job Agent Digest] {len(job_digests)} job(s), {len(company_rows)} company contact(s)"
     body = "\n\n\n".join(sections)
 
-    def _stat_pill(n, label):
-        return (f'<div style="text-align:center;flex:1;min-width:70px;">'
-                f'<div style="font-size:20px;font-weight:700;">{n}</div>'
-                f'<div style="font-size:11px;color:#666;text-transform:uppercase;letter-spacing:.03em;">{_h(label)}</div>'
-                f'</div>')
-
-    summary_html = (
-        '<div style="background:#f3f5fa;border-radius:10px;padding:16px 18px;margin-bottom:22px;">'
-        f'<div style="display:flex;flex-wrap:wrap;gap:8px;">'
-        f'{_stat_pill(len(job_digests), "jobs tailored")}'
-        f'{_stat_pill(len(company_rows), "company drafts")}'
-        f'{_stat_pill(len(nvite_rows), "nvite reports")}'
-        f'{_stat_pill(len(message_rows), "linkedin replies")}'
-        '</div>'
-        '<div style="font-size:12px;color:#666;text-align:center;margin-top:10px;border-top:1px solid #e0e3eb;padding-top:8px;">'
-        'Nothing below is sent until you approve it.</div>'
-        '</div>'
+    summary_html = digest.stat_bar(
+        digest.stat_pill(len(job_digests), "jobs tailored")
+        + digest.stat_pill(len(company_rows), "company drafts")
+        + digest.stat_pill(len(nvite_rows), "nvite reports")
+        + digest.stat_pill(len(message_rows), "linkedin replies")
     )
-    html_body = (
-        '<div style="font-family:-apple-system,Helvetica,Arial,sans-serif;max-width:680px;'
-        'margin:0 auto;color:#1a1a1a;background:#ffffff;">'
-        '<div style="background:#1a1a2e;color:#fff;padding:20px 22px;border-radius:10px 10px 0 0;">'
-        '<h1 style="margin:0;font-size:18px;">Job Agent — Daily Digest</h1></div>'
-        f'<div style="padding:20px 16px;">{summary_html}{"".join(html_sections)}</div>'
-        '</div>'
+    html_body = digest.email_shell(
+        "Job Agent — Daily Digest", summary_html + "".join(html_sections),
     )
 
     digest.send_digest_email(subject, body, resume_paths, gmail_address, gmail_app_password,
