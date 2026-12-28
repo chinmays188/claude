@@ -113,6 +113,57 @@ def already_attempted(conn, company):
     return row is not None
 
 
+def companies_attempted_today(conn):
+    """Per the user's explicit "target 2 companies per day, not more" —
+    this is a real calendar-day cap, not a per-run cap: if the orchestrator
+    runs more than once in a day, the count already spent today still
+    limits how many NEW companies get attempted on the next run."""
+    today = datetime.now().date().isoformat()
+    row = conn.execute(
+        "SELECT COUNT(*) FROM company_outreach_log WHERE substr(attempted_at, 1, 10) = ?",
+        (today,),
+    ).fetchone()
+    return row[0]
+
+
+def get_outreach_tracker(conn=None):
+    """Human-readable tracker for 'share with me whenever I ask' — every
+    target company attempted so far, in order, plus today's progress
+    against the daily cap."""
+    own_conn = conn is None
+    if own_conn:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+    config = load_config()
+    daily_cap = config.get("max_companies_per_day", 2)
+    today_count = companies_attempted_today(conn)
+    rows = conn.execute(
+        "SELECT * FROM company_outreach_log ORDER BY attempted_at"
+    ).fetchall()
+    target_total = len(load_target_companies())
+    lines = [
+        f"Company outreach tracker: {len(rows)}/{target_total} target companies attempted "
+        f"({today_count}/{daily_cap} attempted today).",
+        "",
+    ]
+    for r in rows:
+        row = dict(r)
+        n_contacts = conn.execute(
+            "SELECT COUNT(*) FROM company_contacts WHERE company = ?", (row["company"],)
+        ).fetchone()[0]
+        n_sent = conn.execute(
+            "SELECT COUNT(*) FROM company_contacts WHERE company = ? AND send_status = 'sent'",
+            (row["company"],),
+        ).fetchone()[0]
+        lines.append(
+            f"- {row['company']}: {row['attempted_at'][:10]} — {row['contact_search_status']} "
+            f"— {n_contacts} contact(s), {n_sent} digested/sent"
+        )
+    if own_conn:
+        conn.close()
+    return "\n".join(lines)
+
+
 def mark_attempted(conn, company, status, about_excerpt=""):
     conn.execute(
         """INSERT INTO company_outreach_log (company, attempted_at, contact_search_status, about_excerpt)
@@ -166,7 +217,7 @@ async def run_company_outreach():
     config = load_config()
     max_contacts = config["max_contacts_per_company"]
     priority_order = config["contact_priority_order"]
-    max_companies = config["max_companies_per_cycle"]
+    daily_cap = config.get("max_companies_per_day", 2)
 
     target_companies = load_target_companies()
     master_resume = load_master_resume()
@@ -174,7 +225,11 @@ async def run_company_outreach():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
 
-    companies_to_try = [c for c in target_companies if not already_attempted(conn, c)][:max_companies]
+    # Per the user's explicit "target 2 companies per day, not more" — this
+    # is a calendar-day cap (companies_attempted_today), not a per-run cap,
+    # so re-running the orchestrator later the same day won't exceed it.
+    remaining_today = max(0, daily_cap - companies_attempted_today(conn))
+    companies_to_try = [c for c in target_companies if not already_attempted(conn, c)][:remaining_today]
 
     calls_made = 0
     errors = None

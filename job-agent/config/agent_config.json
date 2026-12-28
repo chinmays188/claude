@@ -12,6 +12,7 @@
     "function_leadership"
   ],
   "max_companies_per_cycle": 3,
+  "max_companies_per_day": 2,
   "backoff": {
     "start_minutes": 5,
     "cap_minutes": 120

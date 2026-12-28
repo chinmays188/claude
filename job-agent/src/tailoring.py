@@ -651,11 +651,29 @@ def generate_positioning_pointers(job, master_resume, tailored):
     return []  # advisory content — fail soft rather than blocking the review email
 
 
+_SOURCE_LABELS = {
+    "linkedin": "LinkedIn job search",
+    "linkedin_post": "LinkedIn hiring post",
+    "naukri": "Naukri",
+}
+
+
 def format_diff_summary(job, diff_entries, pointers=None):
     """Human-readable per-bullet diff for email review — grouped by change
     type so reworded/reordered/removed/kept are each easy to scan, with the
-    reason always visible next to the bullet it applies to."""
+    reason always visible next to the bullet it applies to.
+
+    Also surfaces the discovery/scoring context (which source found this
+    job, and why it passed the relevance gate) at this earlier review gate
+    — previously that only showed up later, in the final consolidated
+    digest, by which point the resume had already been approved."""
     lines = [f"{job['title']} @ {job['company']}", f"  {job['job_url']}", ""]
+    lines.append(f"Discovered via: {_SOURCE_LABELS.get(job.get('source'), job.get('source') or 'n/a')}")
+    lines.append(f"Location: {job.get('location') or 'n/a'}  |  Posted: {job.get('posted_at') or 'n/a'}")
+    score = job.get("relevance_score")
+    lines.append(f"Relevance score: {score:.2f}" if score is not None else "Relevance score: n/a")
+    lines.append(f"Why this score: {job.get('relevance_reason') or 'n/a'}")
+    lines.append("")
     groups = {"reworded": [], "reordered_or_emphasized": [], "removed": []}
     for entry in diff_entries:
         groups[_classify_diff_entry(entry)].append(entry)
