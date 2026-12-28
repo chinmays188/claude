@@ -653,6 +653,138 @@ def generate_positioning_pointers(job, master_resume, tailored):
     return []  # advisory content — fail soft rather than blocking the review email
 
 
+RESUME_ADDITION_PROMPT = """These resume bullets were cut while tailoring this candidate's resume for the job
+below. Every one of them is 100% true, real content already in the candidate's own resume — tailoring chose
+not to include them for this specific job, it did not doubt or invent them.
+
+Re-examine whether any of them (at most 3) would actually meaningfully strengthen THIS specific application if
+added back — not every cut bullet should return, only ones genuinely relevant to this JD/company that the
+earlier cut may have undervalued.
+
+Hard requirements:
+- Only choose from the bullets listed below — do not invent new facts, metrics, or combine two bullets into a
+  new claim that didn't exist before.
+- You may lightly reframe/tighten the wording to connect it to this JD (same as any other resume bullet), but
+  never change a metric, number, or the core factual claim.
+- Keep each suggested bullet to one single line — roughly 135-145 characters including any **bold** markup.
+- If none of the cut bullets are worth adding back, return an empty array. Don't force a weak addition.
+
+Job description:
+{jd_text}
+
+Company: {company}
+
+Cut bullets, each from a specific role (all literally true, verbatim from the candidate's own resume):
+{removed_json}
+
+Return ONLY a JSON array: [{{"role_company": "<the company field from the matching bullet below>",
+  "original_text": "<copied exactly from the matching bullet below>",
+  "bullet_text": "<the ready-to-insert bullet, reframed for this JD if helpful>",
+  "reason": "<why THIS job specifically justifies adding it back>"}}, ...]
+"""
+
+
+def _find_owning_role(master_resume, original_text):
+    for role in master_resume.get("experience", []):
+        if role.get("achievement") and role["achievement"]["text"] == original_text:
+            return role
+        for group in role.get("groups", []):
+            for b in group["bullets"]:
+                if b["text"] == original_text:
+                    return role
+    return None
+
+
+def generate_resume_addition_suggestions(job, master_resume, diff_entries):
+    """Distinct from generate_positioning_pointers() — these are NOT
+    interview/outreach talking points, they're candidate bullets to
+    literally add back into the tailored resume, sourced only from bullets
+    this exact tailoring pass itself cut (so every suggestion is already
+    verbatim-true, no separate fact-checking needed). Requires explicit
+    approval (named in chat, same as every other write action in this
+    project) before apply_resume_addition() actually inserts one."""
+    removed = [
+        {"role_company": role["company"], "original_text": e["original_text"]}
+        for e in diff_entries
+        if _classify_diff_entry(e) == "removed"
+        for role in [_find_owning_role(master_resume, e["original_text"])]
+        if role is not None
+    ]
+    if not removed:
+        return []
+
+    prompt = RESUME_ADDITION_PROMPT.format(
+        jd_text=(job.get("jd_text") or "")[:4000],
+        company=job["company"],
+        removed_json=json.dumps(removed),
+    )
+    try:
+        text_block = llm_client.complete(prompt)
+        suggestions = json.loads(strip_code_fence(text_block.strip()))
+        if not isinstance(suggestions, list):
+            return []
+    except (RuntimeError, json.JSONDecodeError):
+        return []
+
+    # Tighten each suggestion to the same one-line pixel-width constraint
+    # every other bullet in the resume follows, same backstop mechanism as
+    # enforce_bullet_length.
+    for s in suggestions:
+        if _bullet_line_count(s.get("bullet_text", "")) > 1:
+            s["bullet_text"] = _tighten_bullet(s["bullet_text"], BULLET_CHAR_LIMIT)
+    return suggestions
+
+
+def apply_resume_addition(job_id, addition_index):
+    """Inserts one previously-suggested, user-approved bullet into the
+    tailored resume stored for job_id, appending it to the matching role's
+    first bullet group. Re-renders the PDF immediately if the job was
+    already approved (status 'tailored'); otherwise the next --approve
+    call picks up the addition automatically."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if row is None:
+        conn.close()
+        raise ValueError(f"Job {job_id} not found")
+    job = dict(row)
+    stored = json.loads(job["tailoring_diff"])
+    suggestions = stored.get("resume_additions", [])
+    if not (0 <= addition_index < len(suggestions)):
+        conn.close()
+        raise ValueError(f"No resume_addition at index {addition_index} for job {job_id}")
+
+    suggestion = suggestions[addition_index]
+    tailored = stored["tailored"]
+    role = next((r for r in tailored["experience"] if r["company"] == suggestion["role_company"]), None)
+    if role is None:
+        conn.close()
+        raise ValueError(f"Could not find role at company {suggestion['role_company']!r} in tailored resume")
+    if not role.get("groups"):
+        role["groups"] = [{"label": None, "bullets": []}]
+    role["groups"][0]["bullets"].append(suggestion["bullet_text"])
+
+    stored["diff"].append({
+        "original_text": suggestion["original_text"],
+        "new_text": suggestion["bullet_text"],
+        "section": "experience",
+        "reason": f"User-approved addition (was cut during tailoring): {suggestion.get('reason', '')}",
+    })
+    suggestion["applied"] = True
+
+    conn.execute("UPDATE jobs SET tailoring_diff = ? WHERE id = ?", (json.dumps(stored), job_id))
+    conn.commit()
+
+    rendered_path = None
+    if job["status"] == "tailored":
+        master_resume = load_master_resume()
+        output_path = OUTPUT_DIR / f"{job_id}_{job['company']}.pdf".replace("/", "_")
+        render_pdf(master_resume, tailored, output_path)
+        rendered_path = str(output_path)
+    conn.close()
+    return rendered_path
+
+
 _SOURCE_LABELS = {
     "linkedin": "LinkedIn job search",
     "linkedin_post": "LinkedIn hiring post",
@@ -660,7 +792,7 @@ _SOURCE_LABELS = {
 }
 
 
-def format_diff_summary(job, diff_entries, pointers=None):
+def format_diff_summary(job, diff_entries, pointers=None, resume_additions=None):
     """Human-readable per-bullet diff for email review — grouped by change
     type so reworded/reordered/removed/kept are each easy to scan, with the
     reason always visible next to the bullet it applies to.
@@ -699,6 +831,12 @@ def format_diff_summary(job, diff_entries, pointers=None):
         for e in groups["reordered_or_emphasized"]:
             lines.append(f"  - {e['original_text']}")
             lines.append(f"    Reason: {e.get('reason', '')}")
+        lines.append("")
+    if resume_additions:
+        lines.append("SUGGESTED RESUME ADDITIONS (real, cut bullets worth adding back — approve by name in chat):")
+        for i, s in enumerate(resume_additions):
+            lines.append(f"  [{i}] {s.get('bullet_text', '')}  (role: {s.get('role_company', '')})")
+            lines.append(f"      Why: {s.get('reason', '')}")
         lines.append("")
     if pointers:
         lines.append("POSITIONING POINTERS (for outreach/interview use — not in the resume itself):")
@@ -757,7 +895,7 @@ def _discovery_summary_html(jobs):
     )
 
 
-def _diff_job_card_html(job, diff_entries, pointers=None):
+def _diff_job_card_html(job, diff_entries, pointers=None, resume_additions=None):
     """One job's reviewable card: discovery context, grouped diff, and
     positioning pointers — the HTML counterpart to format_diff_summary()."""
     groups = {"reworded": [], "reordered_or_emphasized": [], "removed": []}
@@ -800,6 +938,20 @@ def _diff_job_card_html(job, diff_entries, pointers=None):
     body.append(entry_block("Removed", groups["removed"], "#b00020"))
     body.append(entry_block("Reordered / re-emphasized", groups["reordered_or_emphasized"], "#777777"))
 
+    if resume_additions:
+        a_rows = "".join(
+            f'<div style="margin-top:8px;"><strong style="font-size:13px;">[{i}] {digest.esc(s.get("bullet_text", ""))}</strong>'
+            f'<div style="color:#888;font-size:12px;margin-top:2px;">Role: {digest.esc(s.get("role_company", ""))}</div>'
+            f'<div style="color:#666;font-size:12px;margin-top:2px;">Why: {digest.esc(s.get("reason", ""))}</div></div>'
+            for i, s in enumerate(resume_additions)
+        )
+        body.append(
+            f'<div style="margin-top:12px;padding-top:10px;border-top:1px solid #eee;">'
+            f'{digest.step_label("Suggested resume additions — reply to approve", "#2e7d32")}'
+            f'<div style="color:#888;font-size:12px;margin:4px 0 2px;">Real, cut bullets worth adding back — '
+            f'nothing changes until you name one in chat.</div>{a_rows}</div>'
+        )
+
     if pointers:
         p_rows = "".join(
             f'<div style="margin-top:8px;"><strong style="font-size:13px;">{digest.esc(p.get("pointer", ""))}</strong>'
@@ -833,12 +985,16 @@ def generate_diffs():
         diff_entries = tailored.pop("diff", [])
         tailored = enforce_bullet_length(tailored, diff_entries)
         pointers = generate_positioning_pointers(job, master_resume, tailored)
+        resume_additions = generate_resume_addition_suggestions(job, master_resume, diff_entries)
         conn.execute(
             "UPDATE jobs SET status = 'tailor_pending_review', tailoring_diff = ? WHERE id = ?",
-            (json.dumps({"tailored": tailored, "diff": diff_entries, "pointers": pointers}), job["id"]),
+            (json.dumps({
+                "tailored": tailored, "diff": diff_entries,
+                "pointers": pointers, "resume_additions": resume_additions,
+            }), job["id"]),
         )
         conn.commit()
-        pending.append((job, diff_entries, pointers))
+        pending.append((job, diff_entries, pointers, resume_additions))
 
     discovery_summary = discovery_summary_rows(conn)
     conn.close()
@@ -901,7 +1057,9 @@ def send_diff_review_email(pending, discovery_summary=None):
 
     config = load_config()
     discovery_summary = discovery_summary or []
-    body = "\n---\n\n".join(format_diff_summary(job, diff, pointers) for job, diff, pointers in pending)
+    body = "\n---\n\n".join(
+        format_diff_summary(job, diff, pointers, resume_additions) for job, diff, pointers, resume_additions in pending
+    )
     body = (
         f"{len(pending)} resume(s) tailored and awaiting your review before PDFs are built.\n"
         f"Approve with: python3 tailoring.py --approve <job_id>  (or --approve-all)\n\n---\n\n"
@@ -916,7 +1074,8 @@ def send_diff_review_email(pending, discovery_summary=None):
         _discovery_summary_html(discovery_summary)
         + digest.html_section(
             "Resume Diff + Pointers Review", digest.SECTION_COLORS["way2"], len(pending),
-            "".join(_diff_job_card_html(job, diff, pointers) for job, diff, pointers in pending),
+            "".join(_diff_job_card_html(job, diff, pointers, resume_additions)
+                    for job, diff, pointers, resume_additions in pending),
         )
     )
     html_body = digest.email_shell("Job Agent — Resume Review", summary_html + sections_html)
