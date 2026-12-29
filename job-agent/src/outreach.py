@@ -51,31 +51,54 @@ Sign off with the candidate's first name and the portfolio link. Return ONLY the
 # characters (not documented by the tool itself, kept conservative here).
 # The longer DRAFT_PROMPT message above is for AFTER they accept the
 # connection, not what actually goes out first.
+# This contact may have no idea their own company has an opening matching
+# this job posting — "I saw you're hiring for X" presumes insider knowledge
+# a random employee usually doesn't have. The note should instead read like
+# genuine outreach to a peer: a real problem/theme the JD implies the
+# company's product team is working on, tied to one real thing the
+# candidate has actually done, within a ~200 char hard platform limit.
 CONNECTION_NOTE_PROMPT = """Draft a LinkedIn CONNECTION REQUEST note (not a full message) from the
 candidate to this contact — this is sent with the invite itself, before they've accepted, so it
 must be extremely short.
 
+This contact may not know their company has an opening like this one — do NOT write as if they do
+("I saw you're hiring for X", "the role you have open"). Instead, infer from the job description below
+what real problem or theme this company's product team is focused on right now, and connect ONE
+concrete piece of the candidate's own real experience to it — "I've worked on something in this space"
+framing, a genuine reason to connect, not a job-application opener.
+
 Hard requirements:
 - STRICT MAXIMUM 200 characters total, including spaces. This is a hard platform limit, not a
   style preference — count characters and cut until you're under it.
-- One sentence. Name the specific role/company tying this candidate to the contact if there's room,
-  or just a brief honest reason for connecting if there isn't.
-- No portfolio link, no multi-part pitch — there is no room for either here.
-- Do not invent experience or facts not present in the candidate's resume.
+- One sentence. Lead with the company's problem/theme and the candidate's matching experience — not
+  a generic "I'd love to connect" with no real reason behind it.
+- No portfolio link, no multi-part pitch, no job titles/req mentions — there is no room for any of it.
+- Do not invent experience or facts not present in the candidate's resume below, and do not invent a
+  company problem beyond what the job description actually implies.
 
-Job: {title} at {company}
+Job description (context only — the contact likely hasn't seen this posting):
+{jd_text}
+
+Company: {company}
 Contact: {contact_name}, {contact_title}
 Candidate name: {candidate_name}
+Candidate's real experience (use only what's here):
+{resume_bullets}
 
 Return ONLY the note text, nothing else.
 """
 
 
 def draft_connection_note(job, contact, master_resume):
+    resume_bullets = [
+        b for role in master_resume["experience"] for b in flat_role_bullets(role)
+    ]
     prompt = CONNECTION_NOTE_PROMPT.format(
-        title=job["title"], company=job["company"],
+        jd_text=(job.get("jd_text") or "")[:4000],
+        company=job["company"],
         contact_name=contact["name"], contact_title=contact["title"],
         candidate_name=master_resume["name"],
+        resume_bullets="\n".join(f"- {b}" for b in resume_bullets),
     )
     note = llm_client.complete(prompt).strip()
     return note[:200]  # hard backstop in case the model doesn't comply

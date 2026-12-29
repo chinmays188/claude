@@ -103,7 +103,14 @@ def build_digest_for_job(conn, job):
         lines.append(f"No contacts found. Reason: {explanation}")
         lines.append("")
 
-    tailored_resume = list((ROOT / "resume" / "tailored").glob(f"{job['id']}_*.pdf"))
+    # Naukri job ids are full URLs (contain "/"), and the rendered PDF's
+    # filename has those replaced with "_" (see tailoring.py's
+    # approve_and_render/apply_resume_addition) — glob here must sanitize
+    # the id the same way, or a Naukri job's PDF silently never matches and
+    # gets dropped from the digest with no error (caught via a real missing
+    # attachment, not by inspection).
+    safe_job_id = job["id"].replace("/", "_")
+    tailored_resume = list((ROOT / "resume" / "tailored").glob(f"{safe_job_id}_*.pdf"))
     resume_path = str(tailored_resume[0]) if tailored_resume else None
 
     return "\n".join(lines), resume_path

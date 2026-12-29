@@ -161,6 +161,22 @@ async def run_discovery(max_results=None):
                             details.get("sections", {}).get("job_posting", "")
                             if isinstance(details, dict) else str(details)
                         )
+                        # job_ids (parsed from hrefs) and cards (parsed from
+                        # visible text) are independent parses zipped together
+                        # by position — one noise line or promoted-listing
+                        # quirk in either parse silently shifts every pairing
+                        # after it, attaching a DIFFERENT job's real content
+                        # to this card's title/company. Caught live: a card
+                        # titled "Senior Product Manager, Cvent" came back
+                        # with IndiGo's "Lead Product Manager" JD text. The
+                        # fetched posting's own first line is the real
+                        # company it's actually for — verify it matches the
+                        # card before trusting the pairing at all.
+                        jd_company = next(
+                            (ln.strip() for ln in jd_text.splitlines() if ln.strip()), "",
+                        )
+                        if jd_company and not company_names_match(jd_company, card["company"]):
+                            continue
                         insert_job(conn, {
                             "id": job_id,
                             "title": card["title"],
