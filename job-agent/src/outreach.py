@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 import llm_client
 from contacts import classify_contact
 from state import DB_PATH, ROOT
-from tailoring import load_master_resume, flat_role_bullets
+from resume_profile import load_master_resume, flat_role_bullets
 from unified_contacts import already_contacted, record_contact
 
 load_dotenv(ROOT / "config" / ".env", override=True)

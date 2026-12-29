@@ -1,6 +1,5 @@
 import argparse
 import asyncio
-import os
 import random
 import sys
 import time
@@ -37,8 +36,6 @@ import company_outreach  # noqa: E402
 import naukri_profile_touch  # noqa: E402
 import naukri_nvites  # noqa: E402
 import linkedin_messages  # noqa: E402
-import sqlite3  # noqa: E402
-from state import DB_PATH  # noqa: E402
 
 
 def jitter_sleep():
@@ -139,154 +136,6 @@ def run_linkedin_messages_stage():
     return f"{len(sections)} conversation(s) drafted, queued for the next consolidated digest" if sections else "no messages to report"
 
 
-_h = digest.esc
-_CARD_STYLE = digest.CARD_STYLE
-_SECTION_COLORS = digest.SECTION_COLORS
-_html_section = digest.html_section
-_step_label = digest.step_label
-
-
-def run_consolidated_digest_stage():
-    """One email across all 3 ways, instead of a separate send per source —
-    per explicit user decision. Builds fresh from the DB each time, so a
-    stage that ran on an earlier, interrupted invocation still gets picked
-    up here rather than silently lost."""
-    gmail_address = os.environ.get("GMAIL_ADDRESS")
-    gmail_app_password = os.environ.get("GMAIL_APP_PASSWORD")
-    if not (gmail_address and gmail_app_password):
-        return "GMAIL not configured — digest built but not sent"
-
-    sections = []       # plain-text fallback
-    html_sections = []  # real HTML
-    resume_paths = []
-
-    job_digests = digest.build_all_digests()
-    if job_digests:
-        sections.append(f"=== WAY 2: JOB DIGEST ({len(job_digests)} job(s)) ===\n")
-        job_cards = []
-        for d in job_digests:
-            job = d["job"]
-            sections.append(f"--- {job['title']} @ {job['company']} ---\n{d['body']}")
-            if d["resume_path"]:
-                resume_paths.append(d["resume_path"])
-            # d["body"]'s first paragraph (title/posting/score/reason) duplicates
-            # what the card header already shows — only render what follows it
-            # (contacts and outreach drafts) to avoid repeating the same text twice.
-            _, _, contacts_part = d["body"].partition("\n\n")
-            job_cards.append(
-                f'<div style="{_CARD_STYLE}">'
-                f'<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;">'
-                f'<div><strong style="font-size:15px;">{_h(job["title"])}</strong>'
-                f'<div style="color:#555;font-size:13px;">{_h(job["company"])} &middot; {_h(job["location"])}</div></div>'
-                f'<span style="background:#eef4fc;color:{_SECTION_COLORS["way2"]};font-size:12px;font-weight:700;'
-                f'border-radius:999px;padding:2px 10px;white-space:nowrap;">Relevance {job["relevance_score"]:.2f}</span>'
-                f'</div>'
-                f'<div style="margin-top:6px;"><a href="{_h(job["job_url"])}" style="font-size:13px;">View job posting &rarr;</a></div>'
-                f'<div style="color:#555;font-size:13px;margin-top:6px;font-style:italic;">{_h(job["relevance_reason"] or "")}</div>'
-                f'<div style="margin-top:10px;padding-top:10px;border-top:1px solid #eee;white-space:pre-wrap;font-size:13px;">{_h(contacts_part)}</div>'
-                f'</div>'
-            )
-        html_sections.append(_html_section(
-            "Way 2 — Job Digest", _SECTION_COLORS["way2"], len(job_digests), "".join(job_cards)))
-
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    company_rows = conn.execute(
-        """SELECT * FROM company_contacts WHERE message_draft IS NOT NULL
-           AND send_status = 'draft' ORDER BY company, rank"""
-    ).fetchall()
-    if company_rows:
-        lines = [f"=== WAY 1: PROACTIVE COMPANY OUTREACH ({len(company_rows)} draft(s)) ===\n"]
-        contact_cards = []
-        for row in company_rows:
-            c = dict(row)
-            lines += [
-                "-" * 70,
-                f"Company: {c['company']}  |  Contact: {c['name']} ({c['title']})",
-                f"Profile: {c['profile_url']}", "",
-                f"Step 1 — connection request note (send this first, most are not 1st-degree): {c.get('connection_note') or 'n/a'}",
-                "",
-                f"Step 2 — message draft (send after they accept): {c['message_draft']}", "",
-            ]
-            contact_cards.append(
-                f'<div style="{_CARD_STYLE}">'
-                f'<strong style="font-size:15px;">{_h(c["company"])}</strong>'
-                f'<div style="color:#555;font-size:13px;">{_h(c["name"])} &middot; {_h(c["title"])}</div>'
-                f'<div style="margin-top:2px;"><a href="{_h(c["profile_url"])}" style="font-size:13px;">View profile &rarr;</a></div>'
-                f'<div style="margin-top:10px;padding-top:10px;border-top:1px solid #eee;">'
-                f'{_step_label("Step 1 · send first", _SECTION_COLORS["way1"])}'
-                f'<div style="font-size:13px;white-space:pre-wrap;">{_h(c.get("connection_note") or "n/a")}</div></div>'
-                f'<div style="margin-top:10px;">'
-                f'{_step_label("Step 2 · after they accept", "#777")}'
-                f'<div style="font-size:13px;white-space:pre-wrap;">{_h(c["message_draft"])}</div></div>'
-                f'</div>'
-            )
-        sections.append("\n".join(lines))
-        html_sections.append(_html_section(
-            "Way 1 — Proactive Company Outreach", _SECTION_COLORS["way1"], len(company_rows), "".join(contact_cards)))
-
-    nvite_rows = conn.execute(
-        "SELECT id, content FROM pending_digest_items WHERE section = 'naukri_nvites' AND sent = 0"
-    ).fetchall()
-    if nvite_rows:
-        sections.append("=== WAY 3: NAUKRI NVITES ===\n" + "\n\n".join(r["content"] for r in nvite_rows))
-        html_sections.append(_html_section(
-            "Way 3 — Naukri NVites", _SECTION_COLORS["way3"], len(nvite_rows),
-            "".join(f'<div style="{_CARD_STYLE}font-size:13px;white-space:pre-wrap;">{_h(r["content"])}</div>' for r in nvite_rows)))
-
-    message_rows = conn.execute(
-        "SELECT id, content FROM pending_digest_items WHERE section = 'linkedin_messages' AND sent = 0"
-    ).fetchall()
-    if message_rows:
-        sections.append("=== LINKEDIN MESSAGES ===\n" + "\n\n".join(r["content"] for r in message_rows))
-        html_sections.append(_html_section(
-            "LinkedIn Messages", _SECTION_COLORS["msgs"], len(message_rows),
-            "".join(f'<div style="{_CARD_STYLE}font-size:13px;white-space:pre-wrap;">{_h(r["content"])}</div>' for r in message_rows)))
-
-    if not sections:
-        conn.close()
-        return "nothing pending — no digest sent"
-
-    subject = f"[Job Agent Digest] {len(job_digests)} job(s), {len(company_rows)} company contact(s)"
-    body = "\n\n\n".join(sections)
-
-    summary_html = digest.stat_bar(
-        digest.stat_pill(len(job_digests), "jobs tailored")
-        + digest.stat_pill(len(company_rows), "company drafts")
-        + digest.stat_pill(len(nvite_rows), "nvite reports")
-        + digest.stat_pill(len(message_rows), "linkedin replies")
-    )
-    html_body = digest.email_shell(
-        "Job Agent — Daily Digest", summary_html + "".join(html_sections),
-    )
-
-    digest.send_digest_email(subject, body, resume_paths, gmail_address, gmail_app_password,
-                              load_config()["digest_email_to"], html_body=html_body)
-
-    for d in job_digests:
-        digest.mark_digested(d["job"]["id"])
-    if company_rows:
-        conn.execute(
-            "UPDATE company_contacts SET send_status = 'sent' WHERE id IN ({})".format(
-                ",".join(str(dict(r)["id"]) for r in company_rows)
-            )
-        )
-        conn.commit()
-    digest_item_ids = [r["id"] for r in nvite_rows] + [r["id"] for r in message_rows]
-    if digest_item_ids:
-        conn.execute(
-            "UPDATE pending_digest_items SET sent = 1 WHERE id IN ({})".format(
-                ",".join(str(i) for i in digest_item_ids)
-            )
-        )
-        conn.commit()
-    conn.close()
-
-    return (f"sent: {len(job_digests)} job(s), {len(company_rows)} company contact(s), "
-            f"{len(message_rows)} linkedin message(s), "
-            f"{len(nvite_rows)} nvite report(s)")
-
-
 STAGE_RUNNERS = {
     "discovery": run_discovery_stage,
     "scoring": run_scoring_stage,
@@ -297,7 +146,7 @@ STAGE_RUNNERS = {
     "naukri_profile_touch": run_naukri_profile_touch_stage,
     "naukri_nvites": run_naukri_nvites_stage,
     "linkedin_messages": run_linkedin_messages_stage,
-    "consolidated_digest": run_consolidated_digest_stage,
+    "consolidated_digest": digest.send_consolidated_digest,
 }
 
 

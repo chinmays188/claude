@@ -1,4 +1,5 @@
 import html as _html_mod
+import os
 import smtplib
 import sqlite3
 from email.message import EmailMessage
@@ -161,6 +162,149 @@ def mark_digested(job_id):
     conn.execute("UPDATE jobs SET status = 'digested' WHERE id = ?", (job_id,))
     conn.commit()
     conn.close()
+
+
+def send_consolidated_digest():
+    """One email across all 3 ways, instead of a separate send per source —
+    per explicit user decision. Builds fresh from the DB each time, so a
+    call that ran on an earlier, interrupted invocation still gets picked
+    up here rather than silently lost. Lives here (not orchestrator.py) so
+    tailoring.py can call it directly right after an approval, without an
+    orchestrator -> tailoring -> orchestrator import cycle."""
+    gmail_address = os.environ.get("GMAIL_ADDRESS")
+    gmail_app_password = os.environ.get("GMAIL_APP_PASSWORD")
+    if not (gmail_address and gmail_app_password):
+        return "GMAIL not configured — digest built but not sent"
+
+    sections = []       # plain-text fallback
+    html_sections = []  # real HTML
+    resume_paths = []
+
+    job_digests = build_all_digests()
+    if job_digests:
+        sections.append(f"=== WAY 2: JOB DIGEST ({len(job_digests)} job(s)) ===\n")
+        job_cards = []
+        for d in job_digests:
+            job = d["job"]
+            sections.append(f"--- {job['title']} @ {job['company']} ---\n{d['body']}")
+            if d["resume_path"]:
+                resume_paths.append(d["resume_path"])
+            # d["body"]'s first paragraph (title/posting/score/reason) duplicates
+            # what the card header already shows — only render what follows it
+            # (contacts and outreach drafts) to avoid repeating the same text twice.
+            _, _, contacts_part = d["body"].partition("\n\n")
+            job_cards.append(
+                f'<div style="{CARD_STYLE}">'
+                f'<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;">'
+                f'<div><strong style="font-size:15px;">{esc(job["title"])}</strong>'
+                f'<div style="color:#555;font-size:13px;">{esc(job["company"])} &middot; {esc(job["location"])}</div></div>'
+                f'<span style="background:#eef4fc;color:{SECTION_COLORS["way2"]};font-size:12px;font-weight:700;'
+                f'border-radius:999px;padding:2px 10px;white-space:nowrap;">Relevance {job["relevance_score"]:.2f}</span>'
+                f'</div>'
+                f'<div style="margin-top:6px;"><a href="{esc(job["job_url"])}" style="font-size:13px;">View job posting &rarr;</a></div>'
+                f'<div style="color:#555;font-size:13px;margin-top:6px;font-style:italic;">{esc(job["relevance_reason"] or "")}</div>'
+                f'<div style="margin-top:10px;padding-top:10px;border-top:1px solid #eee;white-space:pre-wrap;font-size:13px;">{esc(contacts_part)}</div>'
+                f'</div>'
+            )
+        html_sections.append(html_section(
+            "Way 2 — Job Digest", SECTION_COLORS["way2"], len(job_digests), "".join(job_cards)))
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    company_rows = conn.execute(
+        """SELECT * FROM company_contacts WHERE message_draft IS NOT NULL
+           AND send_status = 'draft' ORDER BY company, rank"""
+    ).fetchall()
+    if company_rows:
+        lines = [f"=== WAY 1: PROACTIVE COMPANY OUTREACH ({len(company_rows)} draft(s)) ===\n"]
+        contact_cards = []
+        for row in company_rows:
+            c = dict(row)
+            lines += [
+                "-" * 70,
+                f"Company: {c['company']}  |  Contact: {c['name']} ({c['title']})",
+                f"Profile: {c['profile_url']}", "",
+                f"Step 1 — connection request note (send this first, most are not 1st-degree): {c.get('connection_note') or 'n/a'}",
+                "",
+                f"Step 2 — message draft (send after they accept): {c['message_draft']}", "",
+            ]
+            contact_cards.append(
+                f'<div style="{CARD_STYLE}">'
+                f'<strong style="font-size:15px;">{esc(c["company"])}</strong>'
+                f'<div style="color:#555;font-size:13px;">{esc(c["name"])} &middot; {esc(c["title"])}</div>'
+                f'<div style="margin-top:2px;"><a href="{esc(c["profile_url"])}" style="font-size:13px;">View profile &rarr;</a></div>'
+                f'<div style="margin-top:10px;padding-top:10px;border-top:1px solid #eee;">'
+                f'{step_label("Step 1 · send first", SECTION_COLORS["way1"])}'
+                f'<div style="font-size:13px;white-space:pre-wrap;">{esc(c.get("connection_note") or "n/a")}</div></div>'
+                f'<div style="margin-top:10px;">'
+                f'{step_label("Step 2 · after they accept", "#777")}'
+                f'<div style="font-size:13px;white-space:pre-wrap;">{esc(c["message_draft"])}</div></div>'
+                f'</div>'
+            )
+        sections.append("\n".join(lines))
+        html_sections.append(html_section(
+            "Way 1 — Proactive Company Outreach", SECTION_COLORS["way1"], len(company_rows), "".join(contact_cards)))
+
+    nvite_rows = conn.execute(
+        "SELECT id, content FROM pending_digest_items WHERE section = 'naukri_nvites' AND sent = 0"
+    ).fetchall()
+    if nvite_rows:
+        sections.append("=== WAY 3: NAUKRI NVITES ===\n" + "\n\n".join(r["content"] for r in nvite_rows))
+        html_sections.append(html_section(
+            "Way 3 — Naukri NVites", SECTION_COLORS["way3"], len(nvite_rows),
+            "".join(f'<div style="{CARD_STYLE}font-size:13px;white-space:pre-wrap;">{esc(r["content"])}</div>' for r in nvite_rows)))
+
+    message_rows = conn.execute(
+        "SELECT id, content FROM pending_digest_items WHERE section = 'linkedin_messages' AND sent = 0"
+    ).fetchall()
+    if message_rows:
+        sections.append("=== LINKEDIN MESSAGES ===\n" + "\n\n".join(r["content"] for r in message_rows))
+        html_sections.append(html_section(
+            "LinkedIn Messages", SECTION_COLORS["msgs"], len(message_rows),
+            "".join(f'<div style="{CARD_STYLE}font-size:13px;white-space:pre-wrap;">{esc(r["content"])}</div>' for r in message_rows)))
+
+    if not sections:
+        conn.close()
+        return "nothing pending — no digest sent"
+
+    subject = f"[Job Agent Digest] {len(job_digests)} job(s), {len(company_rows)} company contact(s)"
+    body = "\n\n\n".join(sections)
+
+    summary_html = stat_bar(
+        stat_pill(len(job_digests), "jobs tailored")
+        + stat_pill(len(company_rows), "company drafts")
+        + stat_pill(len(nvite_rows), "nvite reports")
+        + stat_pill(len(message_rows), "linkedin replies")
+    )
+    html_body = email_shell(
+        "Job Agent — Daily Digest", summary_html + "".join(html_sections),
+    )
+
+    send_digest_email(subject, body, resume_paths, gmail_address, gmail_app_password,
+                       load_config()["digest_email_to"], html_body=html_body)
+
+    for d in job_digests:
+        mark_digested(d["job"]["id"])
+    if company_rows:
+        conn.execute(
+            "UPDATE company_contacts SET send_status = 'sent' WHERE id IN ({})".format(
+                ",".join(str(dict(r)["id"]) for r in company_rows)
+            )
+        )
+        conn.commit()
+    digest_item_ids = [r["id"] for r in nvite_rows] + [r["id"] for r in message_rows]
+    if digest_item_ids:
+        conn.execute(
+            "UPDATE pending_digest_items SET sent = 1 WHERE id IN ({})".format(
+                ",".join(str(i) for i in digest_item_ids)
+            )
+        )
+        conn.commit()
+    conn.close()
+
+    return (f"sent: {len(job_digests)} job(s), {len(company_rows)} company contact(s), "
+            f"{len(message_rows)} linkedin message(s), "
+            f"{len(nvite_rows)} nvite report(s)")
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ from datetime import datetime
 
 from mcp_linkedin_client import LinkedInMCPClient
 from contacts import classify_contact, find_company_contacts, rank_contacts
-from tailoring import load_master_resume, flat_role_bullets
+from resume_profile import load_master_resume, flat_role_bullets
 from unified_contacts import already_contacted, record_contact
 from state import DB_PATH, ROOT, load_config, log_run, preflight, trigger_backoff, clear_backoff, prevent_sleep
 

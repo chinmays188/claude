@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import re
@@ -17,13 +18,15 @@ from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable,
 )
 
+import contacts
 import digest
 import llm_client
+import outreach
+from resume_profile import MASTER_RESUME_PATH, load_master_resume, flat_role_bullets  # noqa: F401
 from state import DB_PATH, ROOT
 
 load_dotenv(ROOT / "config" / ".env", override=True)
 
-MASTER_RESUME_PATH = ROOT / "resume" / "master_resume.json"
 OUTPUT_DIR = ROOT / "resume" / "tailored"
 
 # The usable bullet width (content area minus the bullet marker, at the
@@ -185,22 +188,6 @@ Return ONLY a JSON object with this shape:
   ]
 }}
 """
-
-
-def load_master_resume():
-    with open(MASTER_RESUME_PATH) as f:
-        return json.load(f)
-
-
-def flat_role_bullets(role):
-    """Flattens a role's intro lines + grouped bullets into one plain list
-    of strings — used wherever a prompt just needs the candidate's real
-    accomplishments as context (outreach drafting, LinkedIn replies), not
-    the PDF's groups/sub-headings structure itself."""
-    texts = [line["text"] for line in role.get("intro_lines", [])]
-    for group in role.get("groups", []):
-        texts.extend(b["text"] for b in group["bullets"])
-    return texts
 
 
 def strip_code_fence(text):
@@ -1068,6 +1055,41 @@ def approve_and_render_all():
     return [(job_id, approve_and_render(job_id)) for job_id in ids]
 
 
+async def _run_followup_for_approval():
+    """After a resume is approved, immediately find contacts and draft
+    outreach for it — and send the consolidated digest — rather than
+    waiting for a full orchestrator run's separate contacts/outreach_digest/
+    consolidated_digest stages, which could be a day away. Runs the exact
+    same logic those stages run, just triggered synchronously by approval
+    instead of on the next scheduled pipeline run. Naturally also sweeps up
+    any other already-tailored job or Way 1 draft that was still waiting,
+    not just the one(s) just approved — contacts.run_contact_discovery()
+    and outreach.run_outreach_drafting() are already scoped that way."""
+    contact_results, err = await contacts.run_contact_discovery()
+    if err:
+        return f"contacts discovery errored: {err} — PDF rendered, but outreach/digest not run"
+    n_drafted = outreach.run_outreach_drafting()
+    digest_result = digest.send_consolidated_digest()
+    return (f"{len(contact_results)} job(s) processed for contacts, {n_drafted} message(s) drafted, "
+            f"digest: {digest_result}")
+
+
+def approve_job(job_id):
+    """The real entry point for approving a single job: render the PDF,
+    then immediately do the contacts/outreach/digest work too, in one
+    action — per explicit user request that this not wait on a separate
+    future orchestrator run."""
+    path = approve_and_render(job_id)
+    followup = asyncio.run(_run_followup_for_approval())
+    return path, followup
+
+
+def approve_all_jobs():
+    results = approve_and_render_all()
+    followup = asyncio.run(_run_followup_for_approval())
+    return results, followup
+
+
 def run_tailoring():
     """Runs the diff-generation phase and emails the diffs for review.
     Does NOT render any PDFs — approval is a separate manual step via
@@ -1128,11 +1150,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.approve_all:
-        results = approve_and_render_all()
+        results, followup = approve_all_jobs()
         print(f"Approved and rendered {len(results)} resumes.")
+        print(followup)
     elif args.approve:
-        path = approve_and_render(args.approve)
+        path, followup = approve_job(args.approve)
         print(f"Approved and rendered: {path}")
+        print(followup)
     else:
         pending = run_tailoring()
         print(f"Generated {len(pending)} diff(s) for review — check your email, then approve with --approve <job_id> or --approve-all.")
