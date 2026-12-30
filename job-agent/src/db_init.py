@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS stage_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL,
     stage TEXT NOT NULL
-        CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'linkedin_messages', 'consolidated_digest')),
+        CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'linkedin_messages', 'whatsapp_leads', 'consolidated_digest')),
     status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'running', 'completed', 'failed', 'skipped')),
     started_at TEXT,
@@ -279,7 +279,7 @@ def migrate_stage_runs_table(conn):
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 run_id TEXT NOT NULL,
                 stage TEXT NOT NULL
-                    CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'linkedin_messages', 'consolidated_digest')),
+                    CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'linkedin_messages', 'whatsapp_leads', 'consolidated_digest')),
                 status TEXT NOT NULL DEFAULT 'pending'
                     CHECK (status IN ('pending', 'running', 'completed', 'failed', 'skipped')),
                 started_at TEXT,
@@ -297,6 +297,40 @@ def migrate_stage_runs_table(conn):
         """)
         conn.commit()
         print("Migrated stage_runs table: widened stage CHECK to include 'linkedin_messages'")
+
+
+def migrate_stage_runs_table_whatsapp(conn):
+    """Same rebuild-and-copy widen as migrate_stage_runs_table, for DBs that
+    already picked up 'linkedin_messages' but predate 'whatsapp_leads'."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='stage_runs'"
+    ).fetchone()
+    if row and "whatsapp_leads" not in (row[0] or ""):
+        conn.executescript("""
+            ALTER TABLE stage_runs RENAME TO stage_runs_old;
+
+            CREATE TABLE stage_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                stage TEXT NOT NULL
+                    CHECK (stage IN ('discovery', 'scoring', 'tailoring', 'contacts', 'outreach_digest', 'company_outreach', 'naukri_profile_touch', 'naukri_nvites', 'linkedin_messages', 'whatsapp_leads', 'consolidated_digest')),
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'running', 'completed', 'failed', 'skipped')),
+                started_at TEXT,
+                finished_at TEXT,
+                result_summary TEXT,
+                error TEXT
+            );
+
+            INSERT INTO stage_runs (id, run_id, stage, status, started_at, finished_at, result_summary, error)
+            SELECT id, run_id, stage, status, started_at, finished_at, result_summary, error
+            FROM stage_runs_old;
+
+            DROP TABLE stage_runs_old;
+            CREATE INDEX IF NOT EXISTS idx_stage_runs_run_id ON stage_runs(run_id);
+        """)
+        conn.commit()
+        print("Migrated stage_runs table: widened stage CHECK to include 'whatsapp_leads'")
 
 
 def migrate_run_log_table(conn):
@@ -342,6 +376,7 @@ def init_db():
     conn.commit()
     migrate_jobs_table(conn)
     migrate_stage_runs_table(conn)
+    migrate_stage_runs_table_whatsapp(conn)
     migrate_run_log_table(conn)
     migrate_company_outreach_log_table(conn)
     migrate_connection_note_columns(conn)

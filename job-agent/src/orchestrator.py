@@ -36,6 +36,7 @@ import company_outreach  # noqa: E402
 import naukri_profile_touch  # noqa: E402
 import naukri_nvites  # noqa: E402
 import linkedin_messages  # noqa: E402
+import discovery_whatsapp  # noqa: E402
 
 
 def jitter_sleep():
@@ -136,6 +137,13 @@ def run_linkedin_messages_stage():
     return f"{len(sections)} conversation(s) drafted, queued for the next consolidated digest" if sections else "no messages to report"
 
 
+def run_whatsapp_leads_stage():
+    leads, err = asyncio.run(discovery_whatsapp.run_whatsapp_discovery())
+    if err:
+        raise RuntimeError(f"whatsapp discovery errored: {err}")
+    return f"{len(leads)} lead(s) found, queued for the next consolidated digest" if leads else "no leads found"
+
+
 STAGE_RUNNERS = {
     "discovery": run_discovery_stage,
     "scoring": run_scoring_stage,
@@ -146,6 +154,7 @@ STAGE_RUNNERS = {
     "naukri_profile_touch": run_naukri_profile_touch_stage,
     "naukri_nvites": run_naukri_nvites_stage,
     "linkedin_messages": run_linkedin_messages_stage,
+    "whatsapp_leads": run_whatsapp_leads_stage,
     "consolidated_digest": digest.send_consolidated_digest,
 }
 

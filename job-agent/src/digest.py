@@ -23,7 +23,7 @@ CARD_STYLE = ("background:#ffffff;border:1px solid #e3e3ea;border-radius:10px;"
               "padding:16px 18px;margin:12px 0;box-shadow:0 1px 2px rgba(0,0,0,0.04);")
 STEP_LABEL_STYLE = ("display:inline-block;font-size:11px;font-weight:700;letter-spacing:.03em;"
                     "text-transform:uppercase;color:#fff;border-radius:4px;padding:2px 8px;margin-bottom:6px;")
-SECTION_COLORS = {"way1": "#2e7d32", "way2": "#1565c0", "way3": "#e65100", "msgs": "#6a1b9a", "review": "#9b1c1c"}
+SECTION_COLORS = {"way1": "#2e7d32", "way2": "#1565c0", "way3": "#e65100", "msgs": "#6a1b9a", "review": "#9b1c1c", "whatsapp": "#128c5e"}
 
 
 def esc(text):
@@ -270,6 +270,15 @@ def send_consolidated_digest():
             "LinkedIn Messages", SECTION_COLORS["msgs"], len(message_rows),
             "".join(f'<div style="{CARD_STYLE}font-size:13px;white-space:pre-wrap;">{esc(r["content"])}</div>' for r in message_rows)))
 
+    whatsapp_rows = conn.execute(
+        "SELECT id, content FROM pending_digest_items WHERE section = 'whatsapp_leads' AND sent = 0"
+    ).fetchall()
+    if whatsapp_rows:
+        sections.append("=== WHATSAPP LEADS ===\n" + "\n\n".join(r["content"] for r in whatsapp_rows))
+        html_sections.append(html_section(
+            "WhatsApp Leads", SECTION_COLORS["whatsapp"], len(whatsapp_rows),
+            "".join(f'<div style="{CARD_STYLE}font-size:13px;white-space:pre-wrap;">{esc(r["content"])}</div>' for r in whatsapp_rows)))
+
     if not sections:
         conn.close()
         return "nothing pending — no digest sent"
@@ -282,6 +291,7 @@ def send_consolidated_digest():
         + stat_pill(len(company_rows), "company drafts")
         + stat_pill(len(nvite_rows), "nvite reports")
         + stat_pill(len(message_rows), "linkedin replies")
+        + stat_pill(len(whatsapp_rows), "whatsapp leads")
     )
     html_body = email_shell(
         "Job Agent — Daily Digest", summary_html + "".join(html_sections),
@@ -299,7 +309,7 @@ def send_consolidated_digest():
             )
         )
         conn.commit()
-    digest_item_ids = [r["id"] for r in nvite_rows] + [r["id"] for r in message_rows]
+    digest_item_ids = [r["id"] for r in nvite_rows] + [r["id"] for r in message_rows] + [r["id"] for r in whatsapp_rows]
     if digest_item_ids:
         conn.execute(
             "UPDATE pending_digest_items SET sent = 1 WHERE id IN ({})".format(
@@ -311,7 +321,8 @@ def send_consolidated_digest():
 
     return (f"sent: {len(job_digests)} job(s), {len(company_rows)} company contact(s), "
             f"{len(message_rows)} linkedin message(s), "
-            f"{len(nvite_rows)} nvite report(s)")
+            f"{len(nvite_rows)} nvite report(s), "
+            f"{len(whatsapp_rows)} whatsapp lead(s)")
 
 
 if __name__ == "__main__":
