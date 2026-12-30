@@ -52,6 +52,10 @@ _NOISE_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Matches "SP Jain", "S P Jain", "SPJIMR" regardless of internal spacing —
+# used to give preference to fellow alumni per explicit user request.
+_SPJIMR_RE = re.compile(r"\bs\.?\s*p\.?\s*jain\b|\bspjimr\b", re.IGNORECASE)
+
 
 def classify_contact(title: str) -> str:
     title_lower = (title or "").lower()
@@ -91,6 +95,45 @@ def rank_contacts(people, priority_order, max_contacts):
         if len(ranked) >= max_contacts:
             break
     return ranked[:max_contacts]
+
+
+# How many extra candidates beyond max_contacts to fetch full profiles for,
+# so a 1st-degree connection or an SPJIMR alum sitting just outside the
+# original top-N can still be promoted ahead of a colder stranger — bounds
+# the extra MCP-call cost of the warm-path preference below to a small,
+# predictable number per company rather than profiling every candidate.
+EXTRA_CANDIDATES_FOR_PRIORITY = 3
+
+
+def _has_spjimr_education(profile):
+    if not isinstance(profile, dict):
+        return False
+    education = profile.get("sections", {}).get("education", "")
+    return bool(_SPJIMR_RE.search(education or ""))
+
+
+async def finalize_contacts(client, people, priority_order, max_contacts, remaining_budget):
+    """Replaces the old pattern of ranking then fetching a profile per
+    final pick — ranks over a slightly wider pool, fetches each candidate's
+    profile (same call every caller already made), and promotes existing
+    1st-degree connections and SPJIMR alumni ahead of the rest before
+    trimming to max_contacts. Per explicit user request: prefer warm paths
+    (an actual connection, a fellow alum) over cold outreach to a stranger
+    wherever one is available, in both Way 1 and Way 2."""
+    pool = rank_contacts(people, priority_order, max_contacts + EXTRA_CANDIDATES_FOR_PRIORITY)
+    enriched = []
+    for person in pool:
+        if client.calls_made >= remaining_budget:
+            break
+        profile = await client.get_person_profile(linkedin_username=person["linkedin_username"])
+        person["detail"] = profile
+        person["is_spjimr"] = _has_spjimr_education(profile)
+        enriched.append(person)
+
+    # Stable sort — within each (is_connection, is_spjimr) group, the
+    # original category/relevance order from rank_contacts is preserved.
+    enriched.sort(key=lambda p: (not p.get("is_connection", False), not p.get("is_spjimr", False)))
+    return enriched[:max_contacts]
 
 
 def insert_contact(conn, job_id, contact, rank):
@@ -246,6 +289,33 @@ def _about_excerpt(profile_result):
     return about[:1500]
 
 
+async def _tag_connections(client, people, urn, remaining_budget):
+    """Flags each person with is_connection=True if they're already a
+    1st-degree LinkedIn connection — per explicit user request to prefer
+    warm paths over cold outreach in both Way 1 and Way 2. One extra
+    search_people call per company (network=["F"] is LinkedIn's own
+    1st-degree filter, per the tool's own convention — not yet confirmed
+    against a real company urn at the time this was written, so this is
+    wrapped defensively: any error here just means no connection boost
+    this round, not a broken contact-discovery run).
+    Best-effort: on no urn or exhausted budget, everyone is just tagged
+    not-a-connection rather than blocking contact discovery entirely."""
+    first_degree_usernames = set()
+    if urn and client.calls_made < remaining_budget:
+        try:
+            first_degree_result = await client.search_people(
+                keywords="Product Manager", current_company=urn, network=["F"],
+            )
+        except RuntimeError:
+            first_degree_result = None
+        first_degree_usernames = {
+            p["linkedin_username"] for p in parse_people_from_search(first_degree_result)
+        }
+    for p in people:
+        p["is_connection"] = p["linkedin_username"] in first_degree_usernames
+    return people
+
+
 async def find_company_contacts(client, job, remaining_budget):
     """Resolve + verify the company, then try the People-you-may-know widget
     first (cheap) and fall back to search_people (broader coverage, needs
@@ -273,6 +343,7 @@ async def find_company_contacts(client, job, remaining_budget):
     employees_result = await client.get_company_employees(company_name=slug)
     people = parse_employees_from_widget(employees_result)
     if people:
+        people = await _tag_connections(client, people, urn, remaining_budget)
         return people, "found", "", about_excerpt
     if not urn:
         return [], "no_contacts_found", "no employees found via widget, and no company URN to search further", about_excerpt
@@ -282,6 +353,7 @@ async def find_company_contacts(client, job, remaining_budget):
     search_people_result = await client.search_people(keywords="Product Manager", current_company=urn)
     people = parse_people_from_search(search_people_result)
     if people:
+        people = await _tag_connections(client, people, urn, remaining_budget)
         return people, "found", "", about_excerpt
     return [], "no_contacts_found", "no matching employees found via widget or people search", about_excerpt
 
@@ -318,18 +390,14 @@ async def run_contact_discovery():
                 job = dict(job)
 
                 people, status, reason, _about = await find_company_contacts(client, job, remaining_budget)
-                ranked = rank_contacts(people, priority_order, max_contacts)
-                if status == "found" and not ranked:
+                if status == "found" and not rank_contacts(people, priority_order, max_contacts):
                     # Widget/search returned people but none survived ranking
                     # (e.g. none matched any priority category) — still worth
                     # explaining in the digest, distinct from "found".
                     status, reason = "no_contacts_found", "contacts were found but none matched a priority title category"
 
-                for i, person in enumerate(ranked, start=1):
-                    if client.calls_made >= remaining_budget:
-                        break
-                    profile = await client.get_person_profile(linkedin_username=person["linkedin_username"])
-                    person["detail"] = profile
+                finalized = await finalize_contacts(client, people, priority_order, max_contacts, remaining_budget)
+                for i, person in enumerate(finalized, start=1):
                     insert_contact(conn, job["id"], person, i)
 
                 conn.execute(
@@ -339,7 +407,7 @@ async def run_contact_discovery():
                 conn.commit()
 
                 processed_companies += 1
-                results.append((job["id"], len(ranked), status, reason))
+                results.append((job["id"], len(finalized), status, reason))
             calls_made = client.calls_made
         clear_backoff()
     except Exception as e:

@@ -4,7 +4,7 @@ import sqlite3
 from datetime import datetime
 
 from mcp_linkedin_client import LinkedInMCPClient
-from contacts import classify_contact, find_company_contacts, rank_contacts
+from contacts import classify_contact, find_company_contacts, rank_contacts, finalize_contacts
 from resume_profile import load_master_resume, flat_role_bullets
 from unified_contacts import already_contacted, record_contact
 from state import DB_PATH, ROOT, load_config, log_run, preflight, trigger_backoff, clear_backoff, prevent_sleep
@@ -242,17 +242,19 @@ async def run_company_outreach():
                     break
                 synthetic_job = {"company": company}
                 people, status, reason, about_excerpt = await find_company_contacts(client, synthetic_job, remaining_budget)
-                ranked = rank_contacts(people, priority_order, max_contacts)
-                if status == "found" and not ranked:
+                if status == "found" and not rank_contacts(people, priority_order, max_contacts):
                     status, reason = "no_contacts_found", "contacts were found but none matched a priority title category"
 
-                for i, person in enumerate(ranked, start=1):
-                    if client.calls_made >= remaining_budget:
-                        break
+                # finalize_contacts also fetches a profile per candidate (to
+                # check for SPJIMR education) — new MCP cost for Way 1,
+                # which never needed a profile fetch before; accepted per
+                # explicit user request to prefer alumni/connections here too.
+                finalized = await finalize_contacts(client, people, priority_order, max_contacts, remaining_budget)
+                for i, person in enumerate(finalized, start=1):
                     insert_company_contact(conn, company, person, i)
 
                 mark_attempted(conn, company, status, about_excerpt)
-                results.append((company, len(ranked), status, reason))
+                results.append((company, len(finalized), status, reason))
             calls_made = client.calls_made
         clear_backoff()
     except Exception as e:
